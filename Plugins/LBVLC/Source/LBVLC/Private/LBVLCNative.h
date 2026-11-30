@@ -9,6 +9,8 @@
 	X(libvlc_new) \
 	X(libvlc_release) \
 	X(libvlc_media_new_path) \
+	X(libvlc_media_new_location) \
+	X(libvlc_media_add_option) \
 	X(libvlc_media_parse_with_options) \
 	X(libvlc_media_get_parsed_status) \
 	X(libvlc_media_parse_stop) \
@@ -20,6 +22,14 @@
 	X(libvlc_media_player_play) \
 	X(libvlc_media_player_stop) \
 	X(libvlc_media_player_set_pause) \
+	X(libvlc_media_player_can_pause) \
+	X(libvlc_media_player_get_time) \
+	X(libvlc_media_player_get_length) \
+	X(libvlc_media_player_is_seekable) \
+	X(libvlc_media_player_set_time) \
+	X(libvlc_media_player_set_rate) \
+	X(libvlc_audio_set_volume) \
+	X(libvlc_audio_set_mute) \
 	X(libvlc_media_player_event_manager) \
 	X(libvlc_event_attach) \
 	X(libvlc_event_detach) \

@@ -18,12 +18,14 @@ public class LBVLC : ModuleRules
 			string LibVlcRoot = Path.Combine(PluginDirectory, "Source", "ThirdParty", "LibVLC");
 			PrivateIncludePaths.Add(Path.Combine(LibVlcRoot, "include"));
 			string RuntimeRoot = Path.Combine(LibVlcRoot, "Release");
-			// 首版仅支持本地 MP4。LibVLC 会在初始化时扫描目录中的模块。
-			string[] LocalPlaybackFiles =
+			// RTSP uses live555. This Win64 VLC build merges RTMP AVIO and FLV demux into libavcodec.
+			string[] PlaybackFiles =
 			{
 				"libvlc.dll",
 				"libvlccore.dll",
 				"plugins/access/libfilesystem_plugin.dll",
+				"plugins/access/liblive555_plugin.dll",
+				"plugins/stream_filter/libcache_read_plugin.dll",
 				"plugins/demux/libmp4_plugin.dll",
 				"plugins/codec/libavcodec_plugin.dll",
 				"plugins/packetizer/libpacketizer_h264_plugin.dll",
@@ -41,8 +43,10 @@ public class LBVLC : ModuleRules
 				"plugins/audio_filter/libsamplerate_plugin.dll",
 				"plugins/audio_filter/libspeex_resampler_plugin.dll",
 				"plugins/audio_filter/libugly_resampler_plugin.dll",
+				"plugins/audio_filter/libscaletempo_plugin.dll",
+				"plugins/audio_mixer/libfloat_mixer_plugin.dll",
 			};
-			foreach (string Relative in LocalPlaybackFiles)
+			foreach (string Relative in PlaybackFiles)
 			{
 				RuntimeDependencies.Add(
 					Path.Combine("$(PluginDir)", "Binaries", "ThirdParty", "LibVLC", "Win64Local", Relative),

@@ -41,6 +41,7 @@ namespace
 				Widget.Reset(NewObject<ULBVLCVideoWidget>(GEditor->PlayWorld));
 				Widget->VideoFilePath = TEXT("Saved/LBVLC/TestMedia/blue.mp4");
 				Widget->bAutoPlay = true;
+				Widget->bShowPlaybackControls = true;
 				Slate = Widget->TakeWidget();
 			}
 			ULBVLCPlayer* Player = Widget ? Widget->GetPlayer() : nullptr;

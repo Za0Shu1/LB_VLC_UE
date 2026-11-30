@@ -41,56 +41,169 @@ ULBVLCPlayer* ULBVLCPlayer::CreatePlayer(UObject* Owner)
 
 void ULBVLCPlayer::OpenFile(const FString& FilePath)
 {
+	const bool bValid = !FilePath.IsEmpty() && !FilePath.Contains(TEXT("://"));
+	OpenSource(bValid ? FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), FilePath) : FString(),
+		false, {}, bValid ? ELBVLCError::None : ELBVLCError::InvalidPath);
+}
+
+void ULBVLCPlayer::OpenStream(const FString& Url, const FLBVLCStreamOptions& Options)
+{
+	FString Address = Url.TrimStartAndEnd();
+	const int32 Separator = Address.Find(TEXT("://"));
+	const FString Protocol = Separator > 0 ? Address.Left(Separator).ToLower() : FString();
+	bool bValid = Protocol == TEXT("rtsp") || Protocol == TEXT("rtmp");
+	if (bValid)
+	{
+		const int32 AuthorityStart = Separator + 3;
+		int32 AuthorityEnd = AuthorityStart;
+		while (AuthorityEnd < Address.Len() && Address[AuthorityEnd] != '/'
+			&& Address[AuthorityEnd] != '?' && Address[AuthorityEnd] != '#')
+		{
+			++AuthorityEnd;
+		}
+		bValid = AuthorityEnd > AuthorityStart && Address[AuthorityEnd - 1] != '@';
+		for (TCHAR Char : Address)
+		{
+			if (FChar::IsWhitespace(Char) || Char < 32 || Char == 127 || Char == '\\')
+			{
+				bValid = false;
+				break;
+			}
+		}
+		Address = Protocol + Address.Mid(Separator);
+	}
+	OpenSource(MoveTemp(Address), true, Options, bValid ? ELBVLCError::None : ELBVLCError::InvalidStreamUrl);
+}
+
+bool ULBVLCPlayer::Replay()
+{
+	check(IsInGameThread());
+	if (!CanReplay())
+	{
+		return false;
+	}
+	OpenFile(Source);
+	return true;
+}
+
+void ULBVLCPlayer::OpenSource(FString NewSource, bool bNetwork, const FLBVLCStreamOptions& Options,
+	ELBVLCError ValidationError)
+{
 	check(IsInGameThread());
 	if (bWorldClosed)
 	{
 		return;
 	}
-	const uint64 CurrentRequest = ++Request;
+	++Request;
 	if (Channel)
 	{
 		Channel->Cancel();
 	}
-	Channel.Reset();
 	StopRevision = 0;
+	RetryAt = 0.0;
+	Retries = 0;
+	bNetworkSource = bNetwork;
+	Source = MoveTemp(NewSource);
+	StreamOptions = Options;
+	StreamOptions.TimeoutSeconds = FMath::IsFinite(Options.TimeoutSeconds)
+		? FMath::Clamp(Options.TimeoutSeconds, 1.0f, 120.0f) : 10.0f;
+	StreamOptions.NetworkCachingMs = FMath::Clamp(Options.NetworkCachingMs, 0, 10000);
+	StreamOptions.ReconnectDelaySeconds = FMath::IsFinite(Options.ReconnectDelaySeconds)
+		? FMath::Clamp(Options.ReconnectDelaySeconds, 0.1f, 60.0f) : 2.0f;
+	StreamOptions.MaxReconnectAttempts = FMath::Max(0, Options.MaxReconnectAttempts);
+	StartAttempt(ValidationError);
+}
+
+void ULBVLCPlayer::StartAttempt(ELBVLCError ValidationError)
+{
+	const uint64 CurrentRequest = Request;
 	LastError = ELBVLCError::None;
-
-	// 蓝图回调可以重新打开或停止播放器。回调后要重新确认请求仍有效。
-	SetTexture(nullptr);
-	if (CurrentRequest != Request)
-	{
-		return;
-	}
-
+	ResetTimeline();
 	auto NewChannel = MakeShared<FLBVLCChannel, ESPMode::ThreadSafe>();
 	Channel = NewChannel;
-	if (!Worker)
+	if (!Worker && ValidationError == ELBVLCError::None)
 	{
 		if (FLBVLCModule* Module = FLBVLCModule::Get())
 		{
 			Worker = Module->CreateWorker();
 		}
 	}
-	if (Worker && !FilePath.IsEmpty() && !FilePath.Contains(TEXT("://")))
+	if (ValidationError != ELBVLCError::None)
 	{
-		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), FilePath);
-		if (Worker->Open(Path, NewChannel) == 0)
+		if (Worker)
 		{
-			NewChannel->Report(ELBVLCState::Error, ELBVLCError::RuntimeUnavailable, TEXT("LBVLC 正在退出。"));
+			Worker->Close();
 		}
+		NewChannel->Report(ELBVLCState::Error, ValidationError, bNetworkSource
+			? TEXT("请指定 rtsp:// 或 rtmp:// 视频地址。") : TEXT("请指定本地视频文件路径。"));
 	}
-	else if (Worker)
+	else if (!Worker || Worker->Open(Source, bNetworkSource, StreamOptions, Volume, bMuted, PlaybackRate, NewChannel) == 0)
 	{
-		Worker->Close();
-		NewChannel->Report(ELBVLCState::Error, ELBVLCError::InvalidPath, TEXT("请指定本地视频文件路径。"));
-	}
-	else
-	{
-		NewChannel->Report(ELBVLCState::Error, ELBVLCError::RuntimeUnavailable, TEXT("无法启动 LBVLC 控制线程。"));
+		NewChannel->Report(ELBVLCState::Error, ELBVLCError::RuntimeUnavailable, TEXT("LBVLC 控制线程不可用。"));
 	}
 
 	EnsureTicking();
-	UpdateState(ELBVLCState::Opening);
+	SetTexture(nullptr);
+	if (CurrentRequest == Request)
+	{
+		UpdateState(ELBVLCState::Opening);
+	}
+}
+
+void ULBVLCPlayer::ResetTimeline()
+{
+	TimeSeconds = 0.0f;
+	DurationSeconds = 0.0f;
+	BufferingPercent = 0.0f;
+	bSeekable = false;
+	bCanPause = false;
+}
+
+bool ULBVLCPlayer::Seek(float Seconds)
+{
+	check(IsInGameThread());
+	if (!Worker || !Channel || !Channel->AcceptsFrames() || !bSeekable || !FMath::IsFinite(Seconds))
+	{
+		return false;
+	}
+	const float Target = DurationSeconds > 0.0f ? FMath::Clamp(Seconds, 0.0f, DurationSeconds) : FMath::Max(0.0f, Seconds);
+	Worker->Seek(FMath::RoundToInt64(FMath::Min(double(Target), double(MAX_int64 / 1000)) * 1000.0));
+	return true;
+}
+
+void ULBVLCPlayer::SetVolume(float NewVolume)
+{
+	check(IsInGameThread());
+	if (FMath::IsFinite(NewVolume))
+	{
+		Volume = FMath::Clamp(NewVolume, 0.0f, 1.0f);
+		ApplyControls();
+	}
+}
+
+void ULBVLCPlayer::SetMuted(bool bNewMuted)
+{
+	check(IsInGameThread());
+	bMuted = bNewMuted;
+	ApplyControls();
+}
+
+void ULBVLCPlayer::SetPlaybackRate(float Rate)
+{
+	check(IsInGameThread());
+	if (FMath::IsFinite(Rate))
+	{
+		PlaybackRate = FMath::Clamp(Rate, 0.25f, 4.0f);
+		ApplyControls();
+	}
+}
+
+void ULBVLCPlayer::ApplyControls()
+{
+	if (Worker && Channel && Channel->AcceptsFrames())
+	{
+		Worker->SetControls(Volume, bMuted, PlaybackRate);
+	}
 }
 
 void ULBVLCPlayer::SetPaused(bool bPaused)
@@ -116,6 +229,8 @@ void ULBVLCPlayer::Stop()
 		Channel.Reset();
 	}
 	LastError = ELBVLCError::None;
+	RetryAt = 0.0;
+	ResetTimeline();
 	StopRevision = Worker ? Worker->Close() : 0;
 	SetTexture(nullptr);
 	if (CurrentRequest == Request)
@@ -172,6 +287,15 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 	const uint64 CurrentRequest = Request;
 	if (!Channel)
 	{
+		if (RetryAt > 0.0)
+		{
+			if (FPlatformTime::Seconds() >= RetryAt)
+			{
+				RetryAt = 0.0;
+				StartAttempt();
+			}
+			return true;
+		}
 		if (StopRevision && Worker && Worker->GetAppliedRevision() >= StopRevision)
 		{
 			StopRevision = 0;
@@ -187,22 +311,63 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 
 	const auto Current = Channel;
 	const FLBVLCStatus Status = Current->ReadStatus();
-	const bool bNotifyError = Status.State == ELBVLCState::Error && State != ELBVLCState::Error;
-	LastError = Status.Error;
-	UpdateState(Status.State);
+	if (Status.State == ELBVLCState::Error)
+	{
+		Channel.Reset();
+		if (Worker)
+		{
+			Worker->Close();
+		}
+		ResetTimeline();
+		const bool bRetryable = Status.Error == ELBVLCError::ConnectionTimeout
+			|| Status.Error == ELBVLCError::StreamInterrupted || Status.Error == ELBVLCError::PlaybackFailed;
+		if (bNetworkSource && StreamOptions.bAutoReconnect && bRetryable
+			&& (StreamOptions.MaxReconnectAttempts == 0 || Retries < StreamOptions.MaxReconnectAttempts))
+		{
+			++Retries;
+			RetryAt = FPlatformTime::Seconds() + StreamOptions.ReconnectDelaySeconds;
+			SetTexture(nullptr);
+			if (CurrentRequest == Request)
+			{
+				UpdateState(ELBVLCState::Reconnecting);
+			}
+			return true;
+		}
+		LastError = Status.Error;
+		if (bNetworkSource)
+		{
+			SetTexture(nullptr);
+		}
+		if (CurrentRequest == Request)
+		{
+			UpdateState(ELBVLCState::Error);
+		}
+		if (CurrentRequest == Request)
+		{
+			OnPlaybackError.Broadcast(Status.Error, Status.Message);
+		}
+		if (CurrentRequest != Request)
+		{
+			return true;
+		}
+		TickHandle.Reset();
+		return false;
+	}
 
-	if (CurrentRequest != Request)
+	TimeSeconds = float(FMath::Max<int64>(0, Status.TimeMs)) / 1000.0f;
+	DurationSeconds = float(FMath::Max<int64>(0, Status.DurationMs)) / 1000.0f;
+	bSeekable = Status.bSeekable;
+	bCanPause = Status.bCanPause;
+	BufferingPercent = Status.BufferingPercent;
+	if (Status.State != ELBVLCState::Ended)
 	{
-		return true;
+		UpdateState(Status.State);
+		if (CurrentRequest != Request)
+		{
+			return true;
+		}
 	}
-	if (bNotifyError)
-	{
-		OnPlaybackError.Broadcast(Status.Error, Status.Message);
-	}
-	if (CurrentRequest != Request)
-	{
-		return true;
-	}
+
 	auto* AvailableUpload = Algo::FindByPredicate(UploadsInFlight, [](const auto& Upload)
 	{
 		return !Upload.IsValid();
@@ -213,12 +378,28 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 	}
 
 	const auto Frame = Current->TakeFrame();
-	if (Status.State == ELBVLCState::Error || (Status.State == ELBVLCState::Ended && !Frame))
+	if (Status.State == ELBVLCState::Ended && !Frame)
 	{
 		Channel.Reset();
 		if (Worker)
 		{
 			Worker->Close();
+		}
+		if (EndBehavior == ELBVLCEndBehavior::ClearVideo)
+		{
+			SetTexture(nullptr);
+		}
+		if (CurrentRequest == Request)
+		{
+			UpdateState(ELBVLCState::Ended);
+		}
+		if (CurrentRequest == Request)
+		{
+			OnPlaybackEnded.Broadcast();
+		}
+		if (CurrentRequest != Request || (bLooping && Replay()))
+		{
+			return true;
 		}
 		TickHandle.Reset();
 		return false;

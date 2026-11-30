@@ -9,6 +9,7 @@ public class VLCTestPJ : ModuleRules
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput" });
+		RuntimeDependencies.Add("$(ProjectDir)/Scripts/Caminandes-3-Llamigos.mp4", StagedFileType.NonUFS);
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });
 

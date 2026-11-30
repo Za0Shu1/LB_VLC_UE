@@ -1,6 +1,6 @@
 # LB_VLC_UE
 
-LBVLC 是面向 Unreal Engine 5.4 / Win64 的 UMG 视频播放插件。当前支持本地 MP4（H.264，可选 AAC 音频）、自动播放、暂停、继续、停止和切换片源。仓库包含 `VLCTestPJ` 测试工程及 UMG 示例。
+LBVLC 是面向 Unreal Engine 5.4 / Win64 的 UMG 视频播放插件。它支持本地 MP4 和 RTSP、RTMP 直播，仓库包含 `VLCTestPJ` 测试工程及 UMG 示例。
 
 ## 准备 LibVLC
 
@@ -21,10 +21,30 @@ Plugins/LBVLC/Source/ThirdParty/LibVLC/
 
 1. 用 UE 5.4 打开 `VLCTestPJ.uproject`。首次打开时按提示编译项目模块。
 2. 在内容浏览器开启 **显示插件内容**，找到 LBVLC 下的 `LV_VLC_TestMap`（测试关卡）和 `WBP_VlcPlayer`（播放器界面）。
-3. 打开 `WBP_VlcPlayer`，选中 **LBVLC 视频**控件，在 **详情 → LBVLC** 填写自己的本地 MP4 路径并勾选 **自动播放**。打开测试关卡后点击 **播放（Play）**。
-4. 接入自己的界面时，把 **LBVLC 视频**拖进 Widget Blueprint。需要按钮控制时，用控件的 `Get Player` 调用 `Open File`、`Set Paused` 或 `Stop`。
+3. 打开测试关卡并启动 PIE。在播放器中可打开默认样片 `Scripts/Caminandes-3-Llamigos.mp4`，也可输入其他本地路径或 RTSP、RTMP 地址。进度条在媒体可定位时启用。自动化测试用素材可通过 `Scripts/New-LBVLCFixtures.ps1` 生成。
+4. 接入自己的界面时，把 **LBVLC 视频**拖进 Widget Blueprint。可以在详情面板设置自动播放、循环、结束行为及网络连接参数。蓝图可通过 `Get Player` 调用 `Open File`、`Open Stream`、`Replay`、`Seek`、`Set Volume`、`Set Muted` 和 `Set Playback Rate`，并绑定 `On Playback Ended`、`On State Changed` 与 `On Playback Error`。
 
-测试关卡引用的本地媒体文件需要自行准备。可以在 UMG 中将路径改为自己的 MP4。
+RTSP 默认走 TCP，可在 `Stream Options` 中选 UDP。该结构还可配置网络缓存、首帧和断流等待时限、重试次数和间隔。重试次数为 0 时持续重试，直到停止、切源或退出 PIE。
+
+`Open File` 支持项目相对路径（如 `Scripts/Caminandes-3-Llamigos.mp4`）和本地绝对路径（如 `D:/Videos/Test.mp4`）。相对路径以 `FPaths::ProjectDir()` 为基准，默认样片会随测试工程打包。打开网络地址时使用 `Open Stream`。
+
+测试样片为 Blender 的 *Caminandes 3: Llamigos*。[原片](https://www.youtube.com/watch?v=SkVqJ1SGeL0) · [下载来源](https://web1.fernandoruizrico.com/test-audio-and-video/) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+
+## 用指定视频搭建本机测试流
+
+准备 Windows 版 MediaMTX 和带 `libx264` 的 FFmpeg。[MediaMTX 下载](https://github.com/bluenviron/mediamtx/releases) · [FFmpeg 下载](https://ffmpeg.org/download.html)
+
+双击 `Scripts/Start-LBVLCStreamServer.bat` 后直接回车，可用默认样片向测试关卡的 `rtsp://127.0.0.1:8554/lbvlc` 地址推流。也可以输入其他视频的完整路径，或把文件拖到 BAT 上。需要指定端口或工具路径时，可以从命令行传参，或在仓库根目录用 PowerShell 运行以下命令。
+
+```powershell
+.\Scripts\Start-LBVLCStreamServer.ps1 -SourceVideo 'D:\视频\测试片段.mp4' -FFmpegPath 'D:\Tools\ffmpeg\bin\ffmpeg.exe' -MediaMTXPath 'D:\Tools\MediaMTX\mediamtx.exe'
+```
+
+如果可执行文件已加入 `PATH`，可省略各自的路径参数。也可将 FFmpeg 和 MediaMTX 分别放在 `Saved/LBVLC/Tools/ffmpeg/ffmpeg.exe` 和 `Saved/LBVLC/Tools/mediamtx/mediamtx.exe`。
+
+脚本会在源视频开始推送后显示两个地址。默认地址为 `rtsp://127.0.0.1:8554/lbvlc` 和 `rtmp://127.0.0.1:1935/lbvlc`，可以直接粘贴到 UE 示例播放器。FFmpeg 会转码成最高 1080p、30 fps 的 H.264，源文件带音轨时输出 AAC。源视频默认循环，按 Ctrl+C 停止。加 `-NoLoop` 可在播完一遍后退出。
+
+可以通过 `-StreamName` 修改地址中的名称。端口占用时使用 `-RtspPort`、`-RtmpPort`、`-RtpPort` 和 `-RtcpPort` 选择其他端口。服务只监听本机，运行日志保存在 `Saved/LBVLC/StreamServer/`。
 
 ## 文档
 

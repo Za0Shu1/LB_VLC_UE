@@ -26,6 +26,11 @@ struct FLBVLCStatus
 	ELBVLCState State = ELBVLCState::Opening;
 	ELBVLCError Error = ELBVLCError::None;
 	FString Message;
+	int64 TimeMs = -1;
+	int64 DurationMs = -1;
+	float BufferingPercent = 0.0f;
+	bool bSeekable = false;
+	bool bCanPause = false;
 };
 
 class FLBVLCChannel final
@@ -33,8 +38,11 @@ class FLBVLCChannel final
 public:
 	FLBVLCStatus ReadStatus();
 	void Report(ELBVLCState State, ELBVLCError Error = ELBVLCError::None, FString Message = {});
+	void SetBuffering(float Percent);
+	void SetTimeline(int64 TimeMs, int64 DurationMs, bool bSeekable, bool bCanPause);
 	bool AcceptsFrames() const { return bAccepting.Load(); }
-	bool HasPresentedFrame() const { return bPresented.Load(); }
+	bool HasPresentedFrame() const { return GetLastFrameTime() > 0.0; }
+	double GetLastFrameTime() const { return LastFrameTime.Load(); }
 	void Cancel();
 	uint64 SetFormat();
 	void Publish(uint64 Format, const uint8* Source, uint32 Width, uint32 Height, uint32 Pitch, float AspectRatio);
@@ -48,7 +56,7 @@ public:
 private:
 	FCriticalSection Mutex;
 	TAtomic<bool> bAccepting{true};
-	TAtomic<bool> bPresented{false};
+	TAtomic<double> LastFrameTime{0.0};
 	FLBVLCStatus Status;
 	TSharedPtr<FLBVLCFrame, ESPMode::ThreadSafe> Frames[3];
 	uint64 CurrentFormat = 0;
@@ -62,9 +70,12 @@ public:
 	virtual ~FLBVLCWorker() override;
 
 	bool Start();
-	uint64 Open(FString Path, TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel);
+	uint64 Open(const FString& Source, bool bNetwork, const FLBVLCStreamOptions& Options,
+		float Volume, bool bMuted, float Rate, TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel);
 	uint64 Close();
 	void Pause(bool bPaused);
+	void SetControls(float Volume, bool bMuted, float Rate);
+	void Seek(int64 TimeMs);
 	void RequestExit();
 	bool HasExited() const { return bExited.Load(); }
 	uint64 GetAppliedRevision() const { return AppliedRevision.Load(); }
@@ -76,8 +87,15 @@ private:
 	struct FRequest
 	{
 		TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel;
-		FString Path;
+		FString Source;
+		FLBVLCStreamOptions StreamOptions;
 		uint64 Revision = 0;
+		uint64 SeekRevision = 0;
+		int64 SeekTimeMs = 0;
+		float Volume = 1.0f;
+		float Rate = 1.0f;
+		bool bMuted = false;
+		bool bNetwork = false;
 		bool bPaused = false;
 		bool bExit = false;
 	};

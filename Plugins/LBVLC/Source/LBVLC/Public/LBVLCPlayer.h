@@ -20,7 +20,9 @@ enum class ELBVLCState : uint8
 	Paused,
 	Stopping,
 	Ended,
-	Error
+	Error,
+	Buffering,
+	Reconnecting
 };
 
 UENUM(BlueprintType)
@@ -30,12 +32,56 @@ enum class ELBVLCError : uint8
 	InvalidPath,
 	RuntimeUnavailable,
 	PlaybackFailed,
-	UnsupportedVideo
+	UnsupportedVideo,
+	InvalidStreamUrl,
+	ConnectionTimeout,
+	StreamInterrupted
+};
+
+UENUM(BlueprintType)
+enum class ELBVLCStreamTransport : uint8
+{
+	TCP,
+	UDP
+};
+
+UENUM(BlueprintType)
+enum class ELBVLCEndBehavior : uint8
+{
+	KeepLastFrame,
+	ClearVideo
+};
+
+USTRUCT(BlueprintType)
+struct FLBVLCStreamOptions
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC")
+	ELBVLCStreamTransport RtspTransport = ELBVLCStreamTransport::TCP;
+
+	// Maximum wait for the first frame or the next frame of an active stream.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC", meta=(ClampMin="1", ClampMax="120"))
+	float TimeoutSeconds = 10.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC", meta=(ClampMin="0", ClampMax="10000"))
+	int32 NetworkCachingMs = 500;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC")
+	bool bAutoReconnect = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC", meta=(ClampMin="0.1", ClampMax="60"))
+	float ReconnectDelaySeconds = 2.0f;
+
+	// Zero allows unlimited retries. The budget applies to each Open Stream call.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC", meta=(ClampMin="0"))
+	int32 MaxReconnectAttempts = 3;
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FLBVLCStateChanged, ELBVLCState, State);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FLBVLCPlaybackError, ELBVLCError, Error, const FString&, Message);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FLBVLCTextureChanged, UTexture2D*, Texture);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FLBVLCPlaybackEnded);
 
 UCLASS(BlueprintType)
 class LBVLC_API ULBVLCPlayer final : public UObject
@@ -49,6 +95,58 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
 	void OpenFile(const FString& FilePath);
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC", meta=(AutoCreateRefTerm="Options"))
+	void OpenStream(const FString& Url, const FLBVLCStreamOptions& Options);
+
+	// Starts the current local file again, including after Stop or Ended.
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	bool Replay();
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	bool CanReplay() const { return !bWorldClosed && !bNetworkSource && !Source.IsEmpty(); }
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	void SetLooping(bool bEnabled) { bLooping = bEnabled; }
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	void SetEndBehavior(ELBVLCEndBehavior Behavior) { EndBehavior = Behavior; }
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	bool Seek(float Seconds);
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	void SetVolume(float Volume);
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	void SetMuted(bool bMuted);
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	void SetPlaybackRate(float Rate);
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	float GetTime() const { return TimeSeconds; }
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	float GetDuration() const { return DurationSeconds; }
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	bool IsSeekable() const { return bSeekable; }
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	bool CanPause() const { return bCanPause; }
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	float GetBufferingPercent() const { return BufferingPercent; }
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	float GetVolume() const { return Volume; }
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	bool IsMuted() const { return bMuted; }
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	float GetPlaybackRate() const { return PlaybackRate; }
 
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
 	void SetPaused(bool bPaused);
@@ -77,10 +175,17 @@ public:
 	UPROPERTY(BlueprintAssignable, Category="LBVLC")
 	FLBVLCTextureChanged OnTextureChanged;
 
+	UPROPERTY(BlueprintAssignable, Category="LBVLC")
+	FLBVLCPlaybackEnded OnPlaybackEnded;
+
 	virtual void BeginDestroy() override;
 
 private:
 	bool Tick(float DeltaSeconds);
+	void OpenSource(FString Source, bool bNetwork, const FLBVLCStreamOptions& Options, ELBVLCError ValidationError);
+	void StartAttempt(ELBVLCError ValidationError = ELBVLCError::None);
+	void ResetTimeline();
+	void ApplyControls();
 	void EnsureTicking();
 	void HandleWorldCleanup(UWorld* World, bool bSessionEnded, bool bCleanupResources);
 	void SetTexture(UTexture2D* Texture);
@@ -94,9 +199,24 @@ private:
 	TWeakObjectPtr<UWorld> PlaybackWorld;
 	uint64 Request = 0;
 	uint64 StopRevision = 0;
+	FString Source;
+	FLBVLCStreamOptions StreamOptions;
+	double RetryAt = 0.0;
+	int32 Retries = 0;
 	ELBVLCState State = ELBVLCState::Idle;
 	ELBVLCError LastError = ELBVLCError::None;
 	float VideoAspectRatio = 0.0f;
+	float TimeSeconds = 0.0f;
+	float DurationSeconds = 0.0f;
+	float BufferingPercent = 0.0f;
+	float Volume = 1.0f;
+	float PlaybackRate = 1.0f;
+	ELBVLCEndBehavior EndBehavior = ELBVLCEndBehavior::KeepLastFrame;
+	bool bNetworkSource = false;
+	bool bLooping = false;
+	bool bMuted = false;
+	bool bSeekable = false;
+	bool bCanPause = false;
 	bool bWorldClosed = false;
 
 	UPROPERTY(Transient)

@@ -90,42 +90,15 @@ namespace
 	}
 
 	constexpr libvlc_event_e PlayerEvents[] = {
-		libvlc_MediaPlayerPlaying, libvlc_MediaPlayerPaused,
+		libvlc_MediaPlayerPlaying, libvlc_MediaPlayerPaused, libvlc_MediaPlayerBuffering,
 		libvlc_MediaPlayerEndReached, libvlc_MediaPlayerEncounteredError
 	};
-
-	void OnVLCEvent(const libvlc_event_t* Event, void* Opaque)
-	{
-		auto& Channel = *static_cast<FLBVLCChannel*>(Opaque);
-		switch (Event->type)
-		{
-		case libvlc_MediaPlayerPlaying:
-			Channel.Report(ELBVLCState::Playing);
-			break;
-		case libvlc_MediaPlayerPaused:
-			Channel.Report(ELBVLCState::Paused);
-			break;
-		case libvlc_MediaPlayerEndReached:
-			if (Channel.HasPresentedFrame())
-			{
-				Channel.Report(ELBVLCState::Ended);
-			}
-			else
-			{
-				Channel.Report(ELBVLCState::Error, ELBVLCError::UnsupportedVideo, TEXT("媒体没有可播放的视频帧。"));
-			}
-			break;
-		case libvlc_MediaPlayerEncounteredError:
-			Channel.Report(ELBVLCState::Error, ELBVLCError::PlaybackFailed, TEXT("LibVLC 无法播放该文件。"));
-			break;
-		}
-	}
 
 	class FLBVLCSession
 	{
 	public:
-		FLBVLCSession(FLBVLCNative& InNative, FLBVLCChannel& InChannel)
-			: Native(InNative), Channel(InChannel)
+		FLBVLCSession(FLBVLCNative& InNative, FLBVLCChannel& InChannel, bool bInNetwork)
+			: Native(InNative), Channel(InChannel), bNetwork(bInNetwork)
 		{
 			++LBVLCDiagnostics::Sessions;
 		}
@@ -136,7 +109,7 @@ namespace
 			{
 				for (int32 Index = 0; Index < AttachedEvents; ++Index)
 				{
-					Native.libvlc_event_detach(Events, PlayerEvents[Index], OnVLCEvent, &Channel);
+					Native.libvlc_event_detach(Events, PlayerEvents[Index], OnVLCEvent, this);
 				}
 				if (bPlayRequested)
 				{
@@ -147,17 +120,30 @@ namespace
 			--LBVLCDiagnostics::Sessions;
 		}
 
-		bool Start(libvlc_instance_t* Instance, const FString& Path)
+		bool Start(libvlc_instance_t* Instance, const FString& Source, const FLBVLCStreamOptions& Options,
+			float Volume, bool bMuted, float Rate)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(LBVLC_Open);
 
-			FString NativePath = Path;
+			FString NativePath = Source;
 			// LibVLC 3.0.20 的 Windows 路径转换要求原生分隔符。
-			FPaths::MakePlatformFilename(NativePath);
-			libvlc_media_t* Media = Native.libvlc_media_new_path(Instance, TCHAR_TO_UTF8(*NativePath));
+			if (!bNetwork)
+			{
+				FPaths::MakePlatformFilename(NativePath);
+			}
+			libvlc_media_t* Media = bNetwork
+				? Native.libvlc_media_new_location(Instance, TCHAR_TO_UTF8(*Source))
+				: Native.libvlc_media_new_path(Instance, TCHAR_TO_UTF8(*NativePath));
 			if (Media)
 			{
-				ReadVideoGeometry(Media);
+				if (bNetwork)
+				{
+					ConfigureStream(Media, Source, Options);
+				}
+				else
+				{
+					ReadVideoGeometry(Media);
+				}
 				if (Channel.AcceptsFrames())
 				{
 					Player = Native.libvlc_media_player_new_from_media(Media);
@@ -172,7 +158,7 @@ namespace
 			Events = Native.libvlc_media_player_event_manager(Player);
 			for (libvlc_event_e Event : PlayerEvents)
 			{
-				if (!Events || Native.libvlc_event_attach(Events, Event, OnVLCEvent, &Channel) != 0)
+				if (!Events || Native.libvlc_event_attach(Events, Event, OnVLCEvent, this) != 0)
 				{
 					return Fail();
 				}
@@ -185,16 +171,110 @@ namespace
 			{
 				return false;
 			}
+			SetControls(Volume, bMuted, Rate);
 			bPlayRequested = true;
 			return Native.libvlc_media_player_play(Player) == 0 || Fail();
 		}
 
-		void Pause(bool bPause)
+		bool Pause(bool bPause)
 		{
+			if (!Native.libvlc_media_player_can_pause(Player))
+			{
+				return false;
+			}
 			Native.libvlc_media_player_set_pause(Player, bPause ? 1 : 0);
+			return true;
+		}
+
+		void SetControls(float Volume, bool bMuted, float Rate)
+		{
+			Native.libvlc_audio_set_volume(Player, FMath::RoundToInt(Volume * 100.0f));
+			Native.libvlc_audio_set_mute(Player, bMuted);
+			if (!bNetwork)
+			{
+				Native.libvlc_media_player_set_rate(Player, Rate);
+			}
+		}
+
+		void Seek(int64 TimeMs)
+		{
+			if (Native.libvlc_media_player_is_seekable(Player))
+			{
+				Native.libvlc_media_player_set_time(Player, TimeMs);
+			}
+		}
+
+		void UpdateTimeline()
+		{
+			const int64 DurationMs = Native.libvlc_media_player_get_length(Player);
+			// AVIO can report byte seeking on a live RTMP connection without a media timeline.
+			const bool bSeekable = (!bNetwork || DurationMs > 0) && Native.libvlc_media_player_is_seekable(Player) != 0;
+			Channel.SetTimeline(Native.libvlc_media_player_get_time(Player), DurationMs, bSeekable,
+				Native.libvlc_media_player_can_pause(Player) != 0);
 		}
 
 	private:
+		static void OnVLCEvent(const libvlc_event_t* Event, void* Opaque)
+		{
+			const auto& Session = *static_cast<FLBVLCSession*>(Opaque);
+			auto& Channel = Session.Channel;
+			switch (Event->type)
+			{
+			case libvlc_MediaPlayerPlaying:
+				Channel.Report(ELBVLCState::Playing);
+				break;
+			case libvlc_MediaPlayerPaused:
+				Channel.Report(ELBVLCState::Paused);
+				break;
+			case libvlc_MediaPlayerBuffering:
+				if (Session.bNetwork)
+				{
+					Channel.SetBuffering(Event->u.media_player_buffering.new_cache);
+				}
+				break;
+			case libvlc_MediaPlayerEndReached:
+				if (Session.bNetwork)
+				{
+					Channel.Report(ELBVLCState::Error, ELBVLCError::StreamInterrupted, TEXT("网络流已断开。"));
+				}
+				else if (Channel.HasPresentedFrame())
+				{
+					Channel.Report(ELBVLCState::Ended);
+				}
+				else
+				{
+					Channel.Report(ELBVLCState::Error, ELBVLCError::UnsupportedVideo, TEXT("媒体没有可播放的视频帧。"));
+				}
+				break;
+			case libvlc_MediaPlayerEncounteredError:
+				Channel.Report(ELBVLCState::Error,
+					Channel.HasPresentedFrame() && Session.bNetwork ? ELBVLCError::StreamInterrupted : ELBVLCError::PlaybackFailed,
+					Session.bNetwork ? TEXT("LibVLC 无法播放该网络流。") : TEXT("LibVLC 无法播放该文件。"));
+				break;
+			}
+		}
+
+		void ConfigureStream(libvlc_media_t* Media, const FString& Source, const FLBVLCStreamOptions& Options)
+		{
+			const FString Cache = FString::Printf(TEXT(":network-caching=%d"), Options.NetworkCachingMs);
+			Native.libvlc_media_add_option(Media, TCHAR_TO_UTF8(*Cache));
+			const int32 TimeoutMs = FMath::RoundToInt(Options.TimeoutSeconds * 1000.0f);
+			// Bound individual blocking network operations. The worker enforces the overall frame deadline.
+			const int32 IoTimeoutMs = FMath::Min(TimeoutMs + 250, 3000);
+			if (Source.StartsWith(TEXT("rtsp://")))
+			{
+				Native.libvlc_media_add_option(Media,
+					Options.RtspTransport == ELBVLCStreamTransport::UDP ? ":no-rtsp-tcp" : ":rtsp-tcp");
+				const FString Timeout = FString::Printf(TEXT(":ipv4-timeout=%d"), IoTimeoutMs);
+				Native.libvlc_media_add_option(Media, TCHAR_TO_UTF8(*Timeout));
+			}
+			else
+			{
+				const FString Timeout = FString::Printf(TEXT(":avio-options={rw_timeout=%d}"), IoTimeoutMs * 1000);
+				Native.libvlc_media_add_option(Media, TCHAR_TO_UTF8(*Timeout));
+			}
+		}
+
 		void ReadVideoGeometry(libvlc_media_t* Media)
 		{
 			if (Native.libvlc_media_parse_with_options(Media, libvlc_media_parse_local, 1500) != 0)
@@ -255,6 +335,7 @@ namespace
 		libvlc_event_manager_t* Events = nullptr;
 		int32 AttachedEvents = 0;
 		bool bPlayRequested = false;
+		const bool bNetwork;
 	};
 }
 
@@ -290,10 +371,54 @@ void FLBVLCChannel::Report(ELBVLCState State, ELBVLCError Error, FString Message
 		return;
 	}
 
-	Status = {State, Error, MoveTemp(Message)};
+	Status.State = State;
+	Status.Error = Error;
+	Status.Message = MoveTemp(Message);
+	if (State == ELBVLCState::Playing)
+	{
+		Status.BufferingPercent = 100.0f;
+	}
 	if (State == ELBVLCState::Ended || State == ELBVLCState::Error)
 	{
+		Status.bSeekable = false;
+		Status.bCanPause = false;
+		if (State == ELBVLCState::Ended && Status.DurationMs > 0)
+		{
+			Status.TimeMs = Status.DurationMs;
+		}
 		bAccepting.Store(false);
+	}
+}
+
+void FLBVLCChannel::SetBuffering(float Percent)
+{
+	FScopeLock Lock(&Mutex);
+	if (bAccepting.Load())
+	{
+		Status.BufferingPercent = FMath::Clamp(Percent, 0.0f, 100.0f);
+		if (Status.State != ELBVLCState::Paused)
+		{
+			Status.State = Percent < 100.0f || !HasPresentedFrame()
+				? ELBVLCState::Buffering : ELBVLCState::Playing;
+		}
+	}
+}
+
+void FLBVLCChannel::SetTimeline(int64 TimeMs, int64 DurationMs, bool bSeekable, bool bCanPause)
+{
+	FScopeLock Lock(&Mutex);
+	if (bAccepting.Load())
+	{
+		if (TimeMs >= 0)
+		{
+			Status.TimeMs = TimeMs;
+		}
+		if (DurationMs > 0)
+		{
+			Status.DurationMs = DurationMs;
+		}
+		Status.bSeekable = bSeekable;
+		Status.bCanPause = bCanPause;
 	}
 }
 
@@ -364,7 +489,11 @@ void FLBVLCChannel::Publish(uint64 Format, const uint8* Source, uint32 Width, ui
 	if (bAccepting.Load() && Format == CurrentFormat)
 	{
 		Latest = SlotIndex;
-		bPresented.Store(true);
+		LastFrameTime.Store(FPlatformTime::Seconds());
+		if (Status.State == ELBVLCState::Buffering && Status.BufferingPercent >= 100.0f)
+		{
+			Status.State = ELBVLCState::Playing;
+		}
 	}
 }
 
@@ -397,16 +526,23 @@ bool FLBVLCWorker::Start()
 	return Thread != nullptr;
 }
 
-uint64 FLBVLCWorker::Open(FString Path, TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel)
+uint64 FLBVLCWorker::Open(const FString& Source, bool bNetwork, const FLBVLCStreamOptions& Options,
+	float Volume, bool bMuted, float Rate, TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel)
 {
 	FScopeLock Lock(&Mutex);
 	if (Desired.bExit)
 	{
 		return 0;
 	}
-	Desired.Path = MoveTemp(Path);
+	Desired.Source = Source;
+	Desired.bNetwork = bNetwork;
+	Desired.StreamOptions = Options;
+	Desired.Volume = Volume;
+	Desired.bMuted = bMuted;
+	Desired.Rate = Rate;
 	Desired.Channel = MoveTemp(Channel);
 	Desired.bPaused = false;
+	Desired.SeekRevision = 0;
 	Wake->Trigger();
 	return ++Desired.Revision;
 }
@@ -415,7 +551,7 @@ uint64 FLBVLCWorker::Close()
 {
 	FScopeLock Lock(&Mutex);
 	Desired.Channel.Reset();
-	Desired.Path.Reset();
+	Desired.Source.Reset();
 	Wake->Trigger();
 	return ++Desired.Revision;
 }
@@ -427,6 +563,23 @@ void FLBVLCWorker::Pause(bool bPaused)
 	Wake->Trigger();
 }
 
+void FLBVLCWorker::SetControls(float Volume, bool bMuted, float Rate)
+{
+	FScopeLock Lock(&Mutex);
+	Desired.Volume = Volume;
+	Desired.bMuted = bMuted;
+	Desired.Rate = Rate;
+	Wake->Trigger();
+}
+
+void FLBVLCWorker::Seek(int64 TimeMs)
+{
+	FScopeLock Lock(&Mutex);
+	Desired.SeekTimeMs = TimeMs;
+	++Desired.SeekRevision;
+	Wake->Trigger();
+}
+
 void FLBVLCWorker::RequestExit()
 {
 	FScopeLock Lock(&Mutex);
@@ -435,7 +588,7 @@ void FLBVLCWorker::RequestExit()
 		Desired.Channel->Cancel();
 	}
 	Desired.Channel.Reset();
-	Desired.Path.Reset();
+	Desired.Source.Reset();
 	Desired.bExit = true;
 	Wake->Trigger();
 }
@@ -456,7 +609,12 @@ uint32 FLBVLCWorker::Run()
 		TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> ActiveChannel;
 		TUniquePtr<FLBVLCSession> Session;
 		bool bPaused = false;
-		double FirstFrameDeadline = 0.0;
+		bool bAppliedControls = false;
+		float AppliedVolume = 1.0f;
+		bool bAppliedMute = false;
+		float AppliedRate = 1.0f;
+		uint64 AppliedSeek = 0;
+		double LastResumeTime = 0.0;
 
 		while (true)
 		{
@@ -473,25 +631,27 @@ uint32 FLBVLCWorker::Run()
 			if (Next.Revision != AppliedRevision.Load())
 			{
 				Session.Reset();
-				ActiveChannel = MoveTemp(Next.Channel);
+				ActiveChannel = Next.Channel;
 				bPaused = false;
+				bAppliedControls = false;
+				AppliedSeek = 0;
 
 				if (ActiveChannel && ActiveChannel->AcceptsFrames())
 				{
 					FString Error;
-					if (!FPlatformFileManager::Get().GetPlatformFile().FileExists(*Next.Path))
+					if (!Next.bNetwork && !FPlatformFileManager::Get().GetPlatformFile().FileExists(*Next.Source))
 					{
 						ActiveChannel->Report(ELBVLCState::Error, ELBVLCError::InvalidPath,
-							FString::Printf(TEXT("找不到本地视频文件：%s"), *Next.Path));
+							FString::Printf(TEXT("找不到本地视频文件：%s"), *Next.Source));
 					}
 					else if (libvlc_instance_t* Instance = Native.GetInstance(Error))
 					{
-						Session = MakeUnique<FLBVLCSession>(Native, *ActiveChannel);
-						if (!Session->Start(Instance, Next.Path))
+						Session = MakeUnique<FLBVLCSession>(Native, *ActiveChannel, Next.bNetwork);
+						LastResumeTime = FPlatformTime::Seconds();
+						if (!Session->Start(Instance, Next.Source, Next.StreamOptions, Next.Volume, Next.bMuted, Next.Rate))
 						{
 							Session.Reset();
 						}
-						FirstFrameDeadline = FPlatformTime::Seconds() + 10.0;
 					}
 					else
 					{
@@ -507,15 +667,44 @@ uint32 FLBVLCWorker::Run()
 				{
 					Session.Reset();
 				}
-				else if (bPaused != Next.bPaused)
+				else
 				{
-					bPaused = Next.bPaused;
-					Session->Pause(bPaused);
-					FirstFrameDeadline = FPlatformTime::Seconds() + 10.0;
-				}
-				else if (!bPaused && !ActiveChannel->HasPresentedFrame() && FPlatformTime::Seconds() >= FirstFrameDeadline)
-				{
-					ActiveChannel->Report(ELBVLCState::Error, ELBVLCError::PlaybackFailed, TEXT("等待首帧超时。"));
+					const double Now = FPlatformTime::Seconds();
+					const double LastFrame = ActiveChannel->GetLastFrameTime();
+					if (LastFrame > 0.0)
+					{
+						if (!bAppliedControls || AppliedVolume != Next.Volume || bAppliedMute != Next.bMuted
+							|| AppliedRate != Next.Rate)
+						{
+							Session->SetControls(Next.Volume, Next.bMuted, Next.Rate);
+							bAppliedControls = true;
+							AppliedVolume = Next.Volume;
+							bAppliedMute = Next.bMuted;
+							AppliedRate = Next.Rate;
+						}
+						if (AppliedSeek != Next.SeekRevision)
+						{
+							Session->Seek(Next.SeekTimeMs);
+							AppliedSeek = Next.SeekRevision;
+							LastResumeTime = Now;
+						}
+						if (bPaused != Next.bPaused && Session->Pause(Next.bPaused))
+						{
+							bPaused = Next.bPaused;
+							LastResumeTime = Now;
+						}
+						Session->UpdateTimeline();
+					}
+
+					const double Timeout = Next.bNetwork ? Next.StreamOptions.TimeoutSeconds : 10.0;
+					if (!bPaused && (Next.bNetwork || LastFrame == 0.0)
+						&& Now - FMath::Max(LastResumeTime, LastFrame) >= Timeout)
+					{
+						ActiveChannel->Report(ELBVLCState::Error,
+							Next.bNetwork ? ELBVLCError::ConnectionTimeout : ELBVLCError::PlaybackFailed,
+							LastFrame > 0.0 ? TEXT("等待下一帧超时。") : TEXT("等待首帧超时。"));
+						Session.Reset();
+					}
 				}
 			}
 			Wake->Wait(Session ? 50u : MAX_uint32);
