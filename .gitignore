@@ -74,3 +74,6 @@ Plugins/**/Intermediate/*
 
 # Cache files for the editor to use
 DerivedDataCache/*
+
+# LibVLC 依赖由使用者在本地准备
+/Plugins/LBVLC/Source/ThirdParty/LibVLC/

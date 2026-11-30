@@ -1,0 +1,84 @@
+#include "LBVLCVideoWidget.h"
+
+#include "Engine/Texture2D.h"
+#include "Engine/World.h"
+#include "LBVLCPlayer.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Layout/SScaleBox.h"
+
+ULBVLCPlayer* ULBVLCVideoWidget::GetPlayer()
+{
+	if (!Player && !IsDesignTime())
+	{
+		Player = ULBVLCPlayer::CreatePlayer(this);
+		Player->OnTextureChanged.AddUniqueDynamic(this, &ULBVLCVideoWidget::UpdateImage);
+	}
+	return Player;
+}
+
+TSharedRef<SWidget> ULBVLCVideoWidget::RebuildWidget()
+{
+	Brush = MakeShared<FSlateBrush>();
+	Brush->DrawAs = ESlateBrushDrawType::Image;
+	Brush->ImageSize = FVector2D(16.0, 9.0);
+
+	auto Layout = SNew(SScaleBox)
+		.Stretch(EStretch::ScaleToFit)
+		[
+			SAssignNew(Image, SImage)
+			.Image_Lambda([KeepBrush = Brush] { return KeepBrush.Get(); })
+		];
+
+	UpdateImage(Player ? Player->GetVideoTexture() : nullptr);
+	return Layout;
+}
+
+void ULBVLCVideoWidget::OnWidgetRebuilt()
+{
+	Super::OnWidgetRebuilt();
+
+	const UWorld* World = GetWorld();
+	if (!bAutoPlay || VideoFilePath.IsEmpty() || IsDesignTime() || !World || !World->IsGameWorld())
+	{
+		return;
+	}
+
+	if (ULBVLCPlayer* Current = GetPlayer())
+	{
+		const ELBVLCState State = Current->GetState();
+		if (State == ELBVLCState::Idle || State == ELBVLCState::Stopping)
+		{
+			Current->OpenFile(VideoFilePath);
+		}
+	}
+}
+
+void ULBVLCVideoWidget::UpdateImage(UTexture2D* Texture)
+{
+	if (Brush)
+	{
+		Brush->SetResourceObject(Texture);
+		const float Aspect = Texture && Player ? Player->GetVideoAspectRatio() : 16.0f / 9.0f;
+		Brush->ImageSize = FVector2D(Aspect * 90.0, 90.0);
+		Brush->TintColor = Texture ? FLinearColor::White : FLinearColor::Black;
+	}
+	if (Image)
+	{
+		Image->Invalidate(EInvalidateWidgetReason::Layout | EInvalidateWidgetReason::Paint);
+	}
+}
+
+void ULBVLCVideoWidget::ReleaseSlateResources(bool bReleaseChildren)
+{
+	if (Brush)
+	{
+		UpdateImage(nullptr);
+	}
+	Image.Reset();
+	Brush.Reset();
+	if (Player)
+	{
+		Player->Stop();
+	}
+	Super::ReleaseSlateResources(bReleaseChildren);
+}
