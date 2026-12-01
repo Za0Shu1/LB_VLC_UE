@@ -36,6 +36,8 @@ struct FLBVLCStatus
 class FLBVLCChannel final
 {
 public:
+	explicit FLBVLCChannel(const FLBVLCVideoLimits& InVideoLimits) : VideoLimits(InVideoLimits) {}
+
 	FLBVLCStatus ReadStatus();
 	void Report(ELBVLCState State, ELBVLCError Error = ELBVLCError::None, FString Message = {});
 	void SetBuffering(float Percent);
@@ -47,6 +49,8 @@ public:
 	uint64 SetFormat();
 	void Publish(uint64 Format, const uint8* Source, uint32 Width, uint32 Height, uint32 Pitch, float AspectRatio);
 	TSharedPtr<FLBVLCFrame, ESPMode::ThreadSafe> TakeFrame();
+
+	const FLBVLCVideoLimits VideoLimits;
 
 	// 控制线程在启动 LibVLC 前设置，此后只读。
 	uint32 VisibleWidth = 0;

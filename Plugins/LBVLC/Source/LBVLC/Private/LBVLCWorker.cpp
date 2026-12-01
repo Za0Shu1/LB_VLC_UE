@@ -12,8 +12,31 @@
 
 namespace
 {
-	constexpr uint32 MaxDimension = 4096;
-	constexpr uint64 MaxPixels = 2304ull * 1296;
+	constexpr int32 MaxDimension = 4096;
+	constexpr uint64 MaxSourcePixels = 4096ull * 2304;
+	constexpr uint64 MaxOutputPixels = 2304ull * 1296;
+
+	bool CheckSourceSize(FLBVLCChannel& Channel, uint32 Width, uint32 Height, bool bVisibleSize)
+	{
+		const FIntPoint Limits = Channel.VideoLimits.MaxSourceResolution;
+		uint32 MaxWidth = FMath::Clamp(Limits.X, 1, MaxDimension);
+		uint32 MaxHeight = FMath::Clamp(Limits.Y, 1, MaxDimension);
+		if (!bVisibleSize)
+		{
+			// The VLC 3 video callback can report padded dimensions when visible size is unavailable.
+			MaxWidth = Align(MaxWidth, 16u);
+			MaxHeight = Align(MaxHeight, 16u);
+		}
+		if (Width != 0 && Height != 0 && Width <= MaxWidth && Height <= MaxHeight
+			&& uint64(Width) * Height <= MaxSourcePixels)
+		{
+			return true;
+		}
+		Channel.Report(ELBVLCState::Error, ELBVLCError::UnsupportedVideo,
+			FString::Printf(TEXT("Video source %u x %u exceeds the supported resolution limit (%u x %u, up to %llu pixels)."),
+				Width, Height, MaxWidth, MaxHeight, MaxSourcePixels));
+		return false;
+	}
 
 	struct FLBVLCVideoFormat
 	{
@@ -42,17 +65,21 @@ namespace
 		{
 			return 0;
 		}
-		if (Channel.VisibleWidth && Channel.VisibleHeight)
+		const bool bVisibleSize = Channel.VisibleWidth && Channel.VisibleHeight;
+		const uint32 SourceWidth = bVisibleSize ? Channel.VisibleWidth : *Width;
+		const uint32 SourceHeight = bVisibleSize ? Channel.VisibleHeight : *Height;
+		if (!CheckSourceSize(Channel, SourceWidth, SourceHeight, bVisibleSize))
 		{
-			*Width = Channel.VisibleWidth;
-			*Height = Channel.VisibleHeight;
-		}
-		if (*Width == 0 || *Height == 0 || *Width > MaxDimension || *Height > MaxDimension
-			|| uint64(*Width) * *Height > MaxPixels)
-		{
-			Channel.Report(ELBVLCState::Error, ELBVLCError::UnsupportedVideo, TEXT("视频尺寸超出 LBVLC 的首版限制。"));
 			return 0;
 		}
+
+		const FIntPoint Limits = Channel.VideoLimits.MaxOutputResolution;
+		const double WidthScale = double(FMath::Clamp(Limits.X, 1, MaxDimension)) / SourceWidth;
+		const double HeightScale = double(FMath::Clamp(Limits.Y, 1, MaxDimension)) / SourceHeight;
+		const double PixelScale = FMath::Sqrt(double(MaxOutputPixels) / (uint64(SourceWidth) * SourceHeight));
+		const double Scale = FMath::Min(1.0, FMath::Min3(WidthScale, HeightScale, PixelScale));
+		*Width = FMath::Max(1, FMath::FloorToInt(SourceWidth * Scale));
+		*Height = FMath::Max(1, FMath::FloorToInt(SourceHeight * Scale));
 
 		FMemory::Memcpy(Chroma, "RGBA", 4);
 		*Pitch = Align(*Width * 4u, 32u);
@@ -61,7 +88,7 @@ namespace
 		Format->Width = *Width;
 		Format->Height = *Height;
 		Format->Pitch = *Pitch;
-		Format->AspectRatio = float(*Width) / *Height * Channel.PixelAspectRatio;
+		Format->AspectRatio = float(SourceWidth) / SourceHeight * Channel.PixelAspectRatio;
 		Format->Bytes = SIZE_T(*Pitch) * *Lines;
 		Format->Pixels = static_cast<uint8*>(FMemory::Malloc(Format->Bytes, 32));
 		FMemory::Memzero(Format->Pixels, Format->Bytes);
@@ -143,6 +170,10 @@ namespace
 				else
 				{
 					ReadVideoGeometry(Media);
+					if (Channel.VisibleWidth && Channel.VisibleHeight)
+					{
+						CheckSourceSize(Channel, Channel.VisibleWidth, Channel.VisibleHeight, true);
+					}
 				}
 				if (Channel.AcceptsFrames())
 				{

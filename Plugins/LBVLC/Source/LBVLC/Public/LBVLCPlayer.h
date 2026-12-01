@@ -53,6 +53,18 @@ enum class ELBVLCEndBehavior : uint8
 };
 
 USTRUCT(BlueprintType)
+struct FLBVLCVideoLimits
+{
+	GENERATED_BODY()
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC", meta=(ToolTip="Maximum texture width and height. Larger sources are scaled to fit without stretching or upscaling."))
+	FIntPoint MaxOutputResolution = FIntPoint(1920, 1080);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC", meta=(ToolTip="Sources above this width or height are rejected. Streaming formats can include up to a 16-pixel alignment block."))
+	FIntPoint MaxSourceResolution = FIntPoint(4096, 2304);
+};
+
+USTRUCT(BlueprintType)
 struct FLBVLCStreamOptions
 {
 	GENERATED_BODY()
@@ -99,6 +111,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category="LBVLC", meta=(AutoCreateRefTerm="Options"))
 	void OpenStream(const FString& Url, const FLBVLCStreamOptions& Options);
 
+	// Limits are applied when opening or reconnecting; the active decoder keeps its current format.
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	void SetVideoLimits(const FLBVLCVideoLimits& Limits);
+
 	// Starts the current local file again, including after Stop or Ended.
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
 	bool Replay();
@@ -108,6 +124,8 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
 	void SetLooping(bool bEnabled) { bLooping = bEnabled; }
+
+	bool IsLooping() const { return bLooping; }
 
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
 	void SetEndBehavior(ELBVLCEndBehavior Behavior) { EndBehavior = Behavior; }
@@ -201,6 +219,7 @@ private:
 	uint64 StopRevision = 0;
 	FString Source;
 	FLBVLCStreamOptions StreamOptions;
+	FLBVLCVideoLimits VideoLimits;
 	double RetryAt = 0.0;
 	int32 Retries = 0;
 	ELBVLCState State = ELBVLCState::Idle;

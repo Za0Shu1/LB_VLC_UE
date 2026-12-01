@@ -75,6 +75,12 @@ void ULBVLCPlayer::OpenStream(const FString& Url, const FLBVLCStreamOptions& Opt
 	OpenSource(MoveTemp(Address), true, Options, bValid ? ELBVLCError::None : ELBVLCError::InvalidStreamUrl);
 }
 
+void ULBVLCPlayer::SetVideoLimits(const FLBVLCVideoLimits& Limits)
+{
+	check(IsInGameThread());
+	VideoLimits = Limits;
+}
+
 bool ULBVLCPlayer::Replay()
 {
 	check(IsInGameThread());
@@ -119,7 +125,7 @@ void ULBVLCPlayer::StartAttempt(ELBVLCError ValidationError)
 	const uint64 CurrentRequest = Request;
 	LastError = ELBVLCError::None;
 	ResetTimeline();
-	auto NewChannel = MakeShared<FLBVLCChannel, ESPMode::ThreadSafe>();
+	auto NewChannel = MakeShared<FLBVLCChannel, ESPMode::ThreadSafe>(VideoLimits);
 	Channel = NewChannel;
 	if (!Worker && ValidationError == ELBVLCError::None)
 	{

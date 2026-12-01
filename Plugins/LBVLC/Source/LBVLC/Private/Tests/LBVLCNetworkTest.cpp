@@ -25,6 +25,9 @@ namespace
 			Options.bAutoReconnect = true;
 			Options.ReconnectDelaySeconds = 0.8f;
 			Options.MaxReconnectAttempts = 5;
+			FLBVLCVideoLimits Limits;
+			Limits.MaxOutputResolution = FIntPoint(640, 360);
+			Player->SetVideoLimits(Limits);
 		}
 
 		~FLBVLCNetworkExercise()
@@ -58,6 +61,7 @@ namespace
 			case EPhase::Tcp:
 				if (bHasVideo)
 				{
+					CheckStreamTexture(TEXT("RTSP TCP"));
 					Test.TestFalse(TEXT("Live RTSP is not seekable"), Player->IsSeekable());
 					Test.TestFalse(TEXT("Live RTSP rejects seek"), Player->Seek(1.0f));
 					StopPublisher();
@@ -86,6 +90,7 @@ namespace
 			case EPhase::Udp:
 				if (bHasVideo)
 				{
+					CheckStreamTexture(TEXT("RTSP UDP"));
 					Player->OpenStream(Rtmp, Options);
 					Advance(EPhase::Rtmp);
 				}
@@ -93,6 +98,7 @@ namespace
 			case EPhase::Rtmp:
 				if (bHasVideo)
 				{
+					CheckStreamTexture(TEXT("RTMP"));
 					Test.TestFalse(TEXT("Live RTMP is not seekable"), Player->IsSeekable());
 					for (int32 Index = 0; Index < 20; ++Index)
 					{
@@ -150,6 +156,16 @@ namespace
 
 	private:
 		enum class EPhase { Start, Tcp, Disconnect, Recovery, Udp, Rtmp, Local, Timeout, Cancel, Idle };
+
+		void CheckStreamTexture(const TCHAR* Protocol)
+		{
+			const UTexture2D* Texture = Player->GetVideoTexture();
+			const int32 Width = Texture->GetSizeX();
+			const int32 Height = Texture->GetSizeY();
+			Test.TestTrue(FString::Printf(TEXT("%s output %d x %d stays within 640 x 360"), Protocol, Width, Height),
+				Width <= 640 && Height <= 360);
+			Test.AddInfo(FString::Printf(TEXT("%s gets a %d x %d texture"), Protocol, Width, Height));
+		}
 
 		void Advance(EPhase Next)
 		{

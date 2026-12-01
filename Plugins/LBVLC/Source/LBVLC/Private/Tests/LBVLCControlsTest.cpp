@@ -24,7 +24,8 @@ namespace
 		{
 			const double Now = FPlatformTime::Seconds();
 			const ELBVLCState State = Player->GetState();
-			if (Phase != EPhase::Start && (Now > Deadline || State == ELBVLCState::Error))
+			if (Phase != EPhase::Start && (Now > Deadline
+				|| (State == ELBVLCState::Error && Phase != EPhase::RejectSource)))
 			{
 				Test.AddError(FString::Printf(TEXT("Controls phase %d failed (state %d, error %d)."),
 					int32(Phase), int32(State), int32(Player->GetLastError())));
@@ -126,6 +127,19 @@ namespace
 					Test.TestNull(TEXT("Loop stop clears the last texture"), Player->GetVideoTexture());
 					Test.AddInfo(FString::Printf(TEXT("%d loops; stop %.1f ms; working set %.1f MiB."),
 						Loops, (Now - StopAt) * 1000.0, FPlatformMemory::GetStats().UsedPhysical / (1024.0 * 1024.0)));
+					FLBVLCVideoLimits Limits;
+					Limits.MaxSourceResolution = FIntPoint(320, 180);
+					Player->SetVideoLimits(Limits);
+					Player->OpenFile(Directory / TEXT("blue.mp4"));
+					Advance(EPhase::RejectSource);
+				}
+				break;
+			case EPhase::RejectSource:
+				if (State == ELBVLCState::Error)
+				{
+					Test.TestEqual(TEXT("Oversized file is rejected"), Player->GetLastError(), ELBVLCError::UnsupportedVideo);
+					Test.TestNull(TEXT("Rejected file produces no texture"), Player->GetVideoTexture());
+					Player->Stop();
 					return true;
 				}
 				break;
@@ -134,7 +148,7 @@ namespace
 		}
 
 	private:
-		enum class EPhase { Start, Pause, Seek, Resume, KeepFrame, Replay, ClearFrame, Loop, Stop };
+		enum class EPhase { Start, Pause, Seek, Resume, KeepFrame, Replay, ClearFrame, Loop, Stop, RejectSource };
 
 		void Advance(EPhase Next)
 		{

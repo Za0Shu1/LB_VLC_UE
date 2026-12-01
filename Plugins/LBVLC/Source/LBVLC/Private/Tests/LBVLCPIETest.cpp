@@ -1,6 +1,7 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "Editor.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "LBVLCDiagnostics.h"
 #include "LBVLCPlayer.h"
@@ -12,6 +13,7 @@
 #include "RenderingThread.h"
 #include "Tests/AutomationEditorCommon.h"
 #include "UObject/StrongObjectPtr.h"
+#include "Widgets/SWidget.h"
 
 namespace
 {
@@ -38,15 +40,33 @@ namespace
 
 			if (!bEnding && !Widget && GEditor->PlayWorld)
 			{
-				Widget.Reset(NewObject<ULBVLCVideoWidget>(GEditor->PlayWorld));
+				if (Cycles % 2 == 0)
+				{
+					auto* WithControls = NewObject<ULBVLCVideoWidget>(GEditor->PlayWorld);
+					WithControls->bShowPlaybackControls = true;
+					Widget.Reset(WithControls);
+				}
+				else
+				{
+					Widget.Reset(NewObject<ULBVLCPlayerWidget>(GEditor->PlayWorld));
+					Widget->VideoLimits.MaxOutputResolution = FIntPoint(320, 240);
+				}
 				Widget->VideoFilePath = TEXT("Saved/LBVLC/TestMedia/blue.mp4");
 				Widget->bAutoPlay = true;
-				Widget->bShowPlaybackControls = true;
 				Slate = Widget->TakeWidget();
+				if (Cycles % 2 != 0)
+				{
+					Test.TestEqual(TEXT("The video-only widget uses the aspect-fit surface"), Slate->GetType(), FName(TEXT("SScaleBox")));
+				}
 			}
 			ULBVLCPlayer* Player = Widget ? Widget->GetPlayer() : nullptr;
 			if (Player && !bEnding && Player->GetVideoTexture())
 			{
+				if (Cycles % 2 != 0)
+				{
+					Test.TestEqual(TEXT("The video-only widget applies its width limit"), Player->GetVideoTexture()->GetSizeX(), 320);
+					Test.TestEqual(TEXT("Downscaling preserves the source aspect ratio"), Player->GetVideoTexture()->GetSizeY(), 180);
+				}
 				bEnding = true;
 				// 强引用只保留到发出退出请求，避免测试本身阻止 PIE 世界回收。
 				Slate.Reset();
@@ -61,7 +81,7 @@ namespace
 				{
 					if (++Cycles == 20)
 					{
-						Test.AddInfo(TEXT("UMG 控件在 PIE 中自动播放并退出，共 20 轮。"));
+						Test.AddInfo(TEXT("带控制栏和纯画面的 UMG 控件各通过 10 轮 PIE 自动播放与退出。"));
 						return true;
 					}
 					StartPIE();
@@ -88,7 +108,7 @@ namespace
 		}
 
 		FAutomationTestBase& Test;
-		TStrongObjectPtr<ULBVLCVideoWidget> Widget;
+		TStrongObjectPtr<ULBVLCPlayerWidget> Widget;
 		TSharedPtr<SWidget> Slate;
 		int32 Cycles = 0;
 		double Deadline = 0.0;

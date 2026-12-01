@@ -22,13 +22,24 @@ Plugins/LBVLC/Source/ThirdParty/LibVLC/
 1. 用 UE 5.4 打开 `VLCTestPJ.uproject`。首次打开时按提示编译项目模块。
 2. 在内容浏览器开启 **显示插件内容**，找到 LBVLC 下的 `LV_VLC_TestMap`（测试关卡）和 `WBP_VlcPlayer`（播放器界面）。
 3. 打开测试关卡并启动 PIE。在播放器中可打开默认样片 `Scripts/Caminandes-3-Llamigos.mp4`，也可输入其他本地路径或 RTSP、RTMP 地址。进度条在媒体可定位时启用。自动化测试用素材可通过 `Scripts/New-LBVLCFixtures.ps1` 生成。
-4. 接入自己的界面时，把 **LBVLC 视频**拖进 Widget Blueprint。可以在详情面板设置自动播放、循环、结束行为及网络连接参数。蓝图可通过 `Get Player` 调用 `Open File`、`Open Stream`、`Replay`、`Seek`、`Set Volume`、`Set Muted` 和 `Set Playback Rate`，并绑定 `On Playback Ended`、`On State Changed` 与 `On Playback Error`。
+4. 在 Widget Blueprint 的 **LBVLC** 分类中拖入 **LBVLC Video**。勾选 **Show Playback Controls** 可显示地址栏、进度条和播放控制。可以在详情面板设置自动播放、循环、结束行为及网络连接参数。蓝图可通过 `Get Player` 调用 `Open File`、`Open Stream`、`Replay`、`Seek`、`Set Volume`、`Set Muted` 和 `Set Playback Rate`，并绑定 `On Playback Ended`、`On State Changed` 与 `On Playback Error`。
 
 RTSP 默认走 TCP，可在 `Stream Options` 中选 UDP。该结构还可配置网络缓存、首帧和断流等待时限、重试次数和间隔。重试次数为 0 时持续重试，直到停止、切源或退出 PIE。
 
 `Open File` 支持项目相对路径（如 `Scripts/Caminandes-3-Llamigos.mp4`）和本地绝对路径（如 `D:/Videos/Test.mp4`）。相对路径以 `FPaths::ProjectDir()` 为基准，默认样片会随测试工程打包。打开网络地址时使用 `Open Stream`。
 
 测试样片为 Blender 的 *Caminandes 3: Llamigos*。[原片](https://www.youtube.com/watch?v=SkVqJ1SGeL0) · [下载来源](https://web1.fernandoruizrico.com/test-audio-and-video/) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+
+## 数字孪生画面接入
+
+UMG 控件库的 **LBVLC → LBVLC Player** 只显示等比缩放的视频画面。填写 **Stream URL** 并启用 **Auto Play**，或从蓝图调用 `Get Player → Open Stream`。如果要把画面贴到三维场景的材质，可以直接使用蓝图的 `Create Player`，把 `On Texture Changed` 提供的纹理设置为动态材质的纹理参数。
+
+两个 UMG 控件都可在 **Video Limits** 中设置分辨率。直接使用蓝图播放器时，先调用 `Set Video Limits`，再打开媒体。
+
+- **Max Output Resolution** 默认 `1920 × 1080`。大画面按比例缩到上限内，小画面保留原尺寸。输出还有约 299 万像素的固定上限，用于控制帧缓冲和纹理上传。
+- **Max Source Resolution** 默认 `4096 × 2304`。超出上限时返回 `Unsupported Video`。本地文件优先检查可见尺寸。网络流在 LibVLC 提供视频格式时检查，允许解码格式的 16 像素对齐。
+
+输出限额减少帧缓冲和纹理上传。要降低多路流的源解码负载，可以在摄像机上选择低分辨率子码流。
 
 ## 用指定视频搭建本机测试流
 
@@ -48,6 +59,7 @@ RTSP 默认走 TCP，可在 `Stream Options` 中选 UDP。该结构还可配置�
 
 ## 文档
 
+- [使用说明](Plugins/LBVLC/Docs/使用说明.md)
 - [需求文档](Plugins/LBVLC/Docs/需求文档.md)
 - [技术路线](Plugins/LBVLC/Docs/技术路线.md)
 - [实施与验证记录](Plugins/LBVLC/Docs/实施与验证.md)
