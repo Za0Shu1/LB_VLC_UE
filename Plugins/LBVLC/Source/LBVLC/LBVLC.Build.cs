@@ -1,4 +1,5 @@
 using System.IO;
+using System.Linq;
 using UnrealBuildTool;
 
 public class LBVLC : ModuleRules
@@ -18,6 +19,14 @@ public class LBVLC : ModuleRules
 			string LibVlcRoot = Path.Combine(PluginDirectory, "Source", "ThirdParty", "LibVLC");
 			PrivateIncludePaths.Add(Path.Combine(LibVlcRoot, "include"));
 			string RuntimeRoot = Path.Combine(LibVlcRoot, "Release");
+			string[] HardwarePlaybackFiles =
+			{
+				"plugins/codec/libdxva2_plugin.dll",
+				"plugins/d3d9/libdirect3d9_filters_plugin.dll",
+				"plugins/video_chroma/libchain_plugin.dll",
+			};
+			bool HasHardwareFiles = System.Array.TrueForAll(HardwarePlaybackFiles,
+				FileName => File.Exists(Path.Combine(RuntimeRoot, FileName)));
 			// RTSP uses live555. This Win64 VLC build merges RTMP AVIO and FLV demux into libavcodec.
 			string[] PlaybackFiles =
 			{
@@ -46,6 +55,10 @@ public class LBVLC : ModuleRules
 				"plugins/audio_filter/libscaletempo_plugin.dll",
 				"plugins/audio_mixer/libfloat_mixer_plugin.dll",
 			};
+			if (HasHardwareFiles)
+			{
+				PlaybackFiles = PlaybackFiles.Concat(HardwarePlaybackFiles).ToArray();
+			}
 			foreach (string Relative in PlaybackFiles)
 			{
 				RuntimeDependencies.Add(

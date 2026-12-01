@@ -20,8 +20,8 @@ namespace
 	class FLBVLCPIEExercise final : public IAutomationLatentCommand
 	{
 	public:
-		explicit FLBVLCPIEExercise(FAutomationTestBase& InTest)
-			: Test(InTest)
+		explicit FLBVLCPIEExercise(FAutomationTestBase& InTest, bool bInExpectDXVA2)
+			: Test(InTest), bExpectDXVA2(bInExpectDXVA2)
 		{
 		}
 
@@ -53,6 +53,7 @@ namespace
 				}
 				Widget->VideoFilePath = TEXT("Saved/LBVLC/TestMedia/blue.mp4");
 				Widget->bAutoPlay = true;
+				Widget->bPreferHardwareDecoding = bExpectDXVA2;
 				Slate = Widget->TakeWidget();
 				if (Cycles % 2 != 0)
 				{
@@ -62,6 +63,8 @@ namespace
 			ULBVLCPlayer* Player = Widget ? Widget->GetPlayer() : nullptr;
 			if (Player && !bEnding && Player->GetVideoTexture())
 			{
+				Test.TestEqual(TEXT("UMG 自动播放实际采用的解码模式"), Player->GetDecodeMode(),
+					bExpectDXVA2 ? ELBVLCDecodeMode::HardwareDXVA2 : ELBVLCDecodeMode::Software);
 				if (Cycles % 2 != 0)
 				{
 					Test.TestEqual(TEXT("The video-only widget applies its width limit"), Player->GetVideoTexture()->GetSizeX(), 320);
@@ -113,6 +116,7 @@ namespace
 		int32 Cycles = 0;
 		double Deadline = 0.0;
 		bool bEnding = false;
+		bool bExpectDXVA2;
 	};
 }
 
@@ -131,7 +135,7 @@ bool FLBVLCPIETest::RunTest(const FString& Parameters)
 		AddError(TEXT("PIE 回归需要在专用无人值守编辑器进程中运行，并预先生成测试视频。"));
 		return false;
 	}
-	ADD_LATENT_AUTOMATION_COMMAND(FLBVLCPIEExercise(*this));
+	ADD_LATENT_AUTOMATION_COMMAND(FLBVLCPIEExercise(*this, FParse::Param(FCommandLine::Get(), TEXT("LBVLCExpectDXVA2"))));
 	return true;
 }
 

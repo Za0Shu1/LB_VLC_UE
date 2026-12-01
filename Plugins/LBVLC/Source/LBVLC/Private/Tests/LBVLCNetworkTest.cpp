@@ -16,9 +16,10 @@ namespace
 	{
 	public:
 		FLBVLCNetworkExercise(FAutomationTestBase& InTest, FString InFFmpeg, FString InDirectory,
-			FString InRtsp, FString InRtmp, FString InStall)
+			FString InRtsp, FString InRtmp, FString InStall, bool bInExpectDXVA2)
 			: Test(InTest), FFmpeg(MoveTemp(InFFmpeg)), Directory(MoveTemp(InDirectory)), Rtsp(MoveTemp(InRtsp)),
-			Rtmp(MoveTemp(InRtmp)), Stall(MoveTemp(InStall)), Player(ULBVLCPlayer::CreatePlayer(nullptr))
+			Rtmp(MoveTemp(InRtmp)), Stall(MoveTemp(InStall)), bExpectDXVA2(bInExpectDXVA2),
+			Player(ULBVLCPlayer::CreatePlayer(nullptr))
 		{
 			Options.TimeoutSeconds = 5.0f;
 			Options.NetworkCachingMs = 300;
@@ -28,6 +29,7 @@ namespace
 			FLBVLCVideoLimits Limits;
 			Limits.MaxOutputResolution = FIntPoint(640, 360);
 			Player->SetVideoLimits(Limits);
+			Player->SetPreferHardwareDecoding(bExpectDXVA2);
 		}
 
 		~FLBVLCNetworkExercise()
@@ -82,6 +84,7 @@ namespace
 			case EPhase::Recovery:
 				if (bHasVideo)
 				{
+					CheckStreamTexture(TEXT("RTSP 重连"));
 					Options.RtspTransport = ELBVLCStreamTransport::UDP;
 					Player->OpenStream(Rtsp, Options);
 					Advance(EPhase::Udp);
@@ -164,6 +167,8 @@ namespace
 			const int32 Height = Texture->GetSizeY();
 			Test.TestTrue(FString::Printf(TEXT("%s output %d x %d stays within 640 x 360"), Protocol, Width, Height),
 				Width <= 640 && Height <= 360);
+			Test.TestEqual(FString::Printf(TEXT("%s 实际使用的解码模式"), Protocol), Player->GetDecodeMode(),
+				bExpectDXVA2 ? ELBVLCDecodeMode::HardwareDXVA2 : ELBVLCDecodeMode::Software);
 			Test.AddInfo(FString::Printf(TEXT("%s gets a %d x %d texture"), Protocol, Width, Height));
 		}
 
@@ -204,6 +209,7 @@ namespace
 		const FString Rtsp;
 		const FString Rtmp;
 		const FString Stall;
+		const bool bExpectDXVA2;
 		TStrongObjectPtr<ULBVLCPlayer> Player;
 		FLBVLCStreamOptions Options;
 		FProcHandle Publisher;
@@ -239,7 +245,8 @@ bool FLBVLCNetworkTest::RunTest(const FString& Parameters)
 		AddError(TEXT("The network test needs FFmpeg, the stall URL, and fixtures from New-LBVLCFixtures.ps1 -SoakSeconds 10."));
 		return false;
 	}
-	ADD_LATENT_AUTOMATION_COMMAND(FLBVLCNetworkExercise(*this, FFmpeg, Directory, Rtsp, Rtmp, Stall));
+	ADD_LATENT_AUTOMATION_COMMAND(FLBVLCNetworkExercise(*this, FFmpeg, Directory, Rtsp, Rtmp, Stall,
+		FParse::Param(FCommandLine::Get(), TEXT("LBVLCExpectDXVA2"))));
 	return true;
 }
 

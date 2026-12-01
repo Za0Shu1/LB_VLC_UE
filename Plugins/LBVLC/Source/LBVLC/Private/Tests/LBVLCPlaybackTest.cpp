@@ -19,8 +19,8 @@ namespace
 	class FLBVLCPlaybackExercise final : public IAutomationLatentCommand
 	{
 	public:
-		FLBVLCPlaybackExercise(FAutomationTestBase& InTest, FString InDirectory)
-			: Test(InTest), Directory(MoveTemp(InDirectory))
+		FLBVLCPlaybackExercise(FAutomationTestBase& InTest, FString InDirectory, bool bInExpectDXVA2)
+			: Test(InTest), Directory(MoveTemp(InDirectory)), bExpectDXVA2(bInExpectDXVA2)
 		{
 		}
 
@@ -29,6 +29,7 @@ namespace
 			if (!Widget)
 			{
 				Widget.Reset(NewObject<ULBVLCVideoWidget>());
+				Widget->bPreferHardwareDecoding = bExpectDXVA2;
 				Slate = Widget->TakeWidget();
 				Step(1);
 				Player().OpenFile(Directory / TEXT("does-not-exist.mp4"));
@@ -111,6 +112,8 @@ namespace
 			case 9:
 				if (State == ELBVLCState::Playing && Playback.GetVideoTexture())
 				{
+					Test.TestEqual(TEXT("每轮启停的实际解码模式"), Playback.GetDecodeMode(),
+						bExpectDXVA2 ? ELBVLCDecodeMode::HardwareDXVA2 : ELBVLCDecodeMode::Software);
 					Step(10);
 					Test.TestTrue(TEXT("解码和上传数量有界"), LBVLCDiagnostics::DecodeBuffers.Load() == 1
 						&& LBVLCDiagnostics::FrameSlots.Load() <= 3 && LBVLCDiagnostics::Uploads.Load() <= 2);
@@ -154,6 +157,7 @@ namespace
 					if (!Widget)
 					{
 						Widget.Reset(NewObject<ULBVLCVideoWidget>());
+						Widget->bPreferHardwareDecoding = bExpectDXVA2;
 						Slate = Widget->TakeWidget();
 					}
 					Step(9);
@@ -185,6 +189,8 @@ namespace
 		void CheckTexture(int32 Width, int32 Height, bool bRed)
 		{
 			UTexture2D* Texture = Player().GetVideoTexture();
+			Test.TestEqual(TEXT("色卡的实际解码模式"), Player().GetDecodeMode(),
+				bExpectDXVA2 ? ELBVLCDecodeMode::HardwareDXVA2 : ELBVLCDecodeMode::Software);
 			Test.TestEqual(TEXT("输出宽度"), Texture->GetSizeX(), Width);
 			Test.TestEqual(TEXT("输出高度"), Texture->GetSizeY(), Height);
 
@@ -214,6 +220,7 @@ namespace
 		double Deadline = 0.0;
 		int32 Phase = 0;
 		int32 Cycles = 0;
+		const bool bExpectDXVA2;
 	};
 }
 
@@ -233,7 +240,8 @@ bool FLBVLCPlaybackTest::RunTest(const FString& Parameters)
 		return false;
 	}
 
-	ADD_LATENT_AUTOMATION_COMMAND(FLBVLCPlaybackExercise(*this, Directory));
+	ADD_LATENT_AUTOMATION_COMMAND(FLBVLCPlaybackExercise(*this, Directory,
+		FParse::Param(FCommandLine::Get(), TEXT("LBVLCExpectDXVA2"))));
 	return true;
 }
 

@@ -81,6 +81,12 @@ void ULBVLCPlayer::SetVideoLimits(const FLBVLCVideoLimits& Limits)
 	VideoLimits = Limits;
 }
 
+void ULBVLCPlayer::SetPreferHardwareDecoding(bool bPreferHardware)
+{
+	check(IsInGameThread());
+	bPreferHardwareDecoding = bPreferHardware;
+}
+
 bool ULBVLCPlayer::Replay()
 {
 	check(IsInGameThread());
@@ -143,7 +149,8 @@ void ULBVLCPlayer::StartAttempt(ELBVLCError ValidationError)
 		NewChannel->Report(ELBVLCState::Error, ValidationError, bNetworkSource
 			? TEXT("请指定 rtsp:// 或 rtmp:// 视频地址。") : TEXT("请指定本地视频文件路径。"));
 	}
-	else if (!Worker || Worker->Open(Source, bNetworkSource, StreamOptions, Volume, bMuted, PlaybackRate, NewChannel) == 0)
+	else if (!Worker || Worker->Open(Source, bNetworkSource, StreamOptions, Volume, bMuted, PlaybackRate,
+		bPreferHardwareDecoding, NewChannel) == 0)
 	{
 		NewChannel->Report(ELBVLCState::Error, ELBVLCError::RuntimeUnavailable, TEXT("LBVLC 控制线程不可用。"));
 	}
@@ -163,6 +170,7 @@ void ULBVLCPlayer::ResetTimeline()
 	BufferingPercent = 0.0f;
 	bSeekable = false;
 	bCanPause = false;
+	DecodeMode = ELBVLCDecodeMode::Unknown;
 }
 
 bool ULBVLCPlayer::Seek(float Seconds)
@@ -365,6 +373,7 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 	bSeekable = Status.bSeekable;
 	bCanPause = Status.bCanPause;
 	BufferingPercent = Status.BufferingPercent;
+	DecodeMode = Status.DecodeMode;
 	if (Status.State != ELBVLCState::Ended)
 	{
 		UpdateState(Status.State);

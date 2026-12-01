@@ -19,11 +19,21 @@ ULBVLCPlayer* ULBVLCPlayerWidget::GetPlayer()
 	{
 		Player = ULBVLCPlayer::CreatePlayer(this);
 		Player->SetVideoLimits(VideoLimits);
+		Player->SetPreferHardwareDecoding(bPreferHardwareDecoding);
 		Player->SetLooping(bLoop);
 		Player->SetEndBehavior(EndBehavior);
 		Player->OnTextureChanged.AddUniqueDynamic(this, &ULBVLCPlayerWidget::UpdateImage);
 	}
 	return Player;
+}
+
+void ULBVLCPlayerWidget::SetPreferHardwareDecoding(bool bPreferHardware)
+{
+	bPreferHardwareDecoding = bPreferHardware;
+	if (Player)
+	{
+		Player->SetPreferHardwareDecoding(bPreferHardware);
+	}
 }
 
 TSharedRef<SWidget> ULBVLCPlayerWidget::RebuildWidget()

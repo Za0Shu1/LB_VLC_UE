@@ -29,6 +29,7 @@ struct FLBVLCStatus
 	int64 TimeMs = -1;
 	int64 DurationMs = -1;
 	float BufferingPercent = 0.0f;
+	ELBVLCDecodeMode DecodeMode = ELBVLCDecodeMode::Unknown;
 	bool bSeekable = false;
 	bool bCanPause = false;
 };
@@ -46,8 +47,11 @@ public:
 	bool HasPresentedFrame() const { return GetLastFrameTime() > 0.0; }
 	double GetLastFrameTime() const { return LastFrameTime.Load(); }
 	void Cancel();
-	uint64 SetFormat();
-	void Publish(uint64 Format, const uint8* Source, uint32 Width, uint32 Height, uint32 Pitch, float AspectRatio);
+	void AllowSoftwareRetry();
+	bool TakeSoftwareRetry();
+	uint64 SetFormat(ELBVLCDecodeMode DecodeMode);
+	void Publish(uint64 Format, const uint8* Source, uint32 Width, uint32 Height, uint32 Pitch, float AspectRatio,
+		ELBVLCDecodeMode DecodeMode);
 	TSharedPtr<FLBVLCFrame, ESPMode::ThreadSafe> TakeFrame();
 
 	const FLBVLCVideoLimits VideoLimits;
@@ -65,6 +69,9 @@ private:
 	TSharedPtr<FLBVLCFrame, ESPMode::ThreadSafe> Frames[3];
 	uint64 CurrentFormat = 0;
 	int32 Latest = INDEX_NONE;
+	bool bMayRetryWithSoftware = false;
+	bool bSoftwareRetryPending = false;
+	bool bSawHardwareFormat = false;
 };
 
 class FLBVLCWorker final : public FRunnable
@@ -75,7 +82,8 @@ public:
 
 	bool Start();
 	uint64 Open(const FString& Source, bool bNetwork, const FLBVLCStreamOptions& Options,
-		float Volume, bool bMuted, float Rate, TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel);
+		float Volume, bool bMuted, float Rate, bool bPreferHardware,
+		TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel);
 	uint64 Close();
 	void Pause(bool bPaused);
 	void SetControls(float Volume, bool bMuted, float Rate);
@@ -99,6 +107,7 @@ private:
 		float Volume = 1.0f;
 		float Rate = 1.0f;
 		bool bMuted = false;
+		bool bPreferHardware = false;
 		bool bNetwork = false;
 		bool bPaused = false;
 		bool bExit = false;

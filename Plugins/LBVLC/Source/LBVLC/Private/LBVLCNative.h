@@ -41,6 +41,7 @@ class FLBVLCNative final
 public:
 	~FLBVLCNative();
 	libvlc_instance_t* GetInstance(FString& OutError);
+	bool CanTryDXVA2() const { return bHasDXVA2Modules; }
 
 #define LBVLC_DECLARE(Name) decltype(&::Name) Name = nullptr;
 	LBVLC_NATIVE_FUNCTIONS(LBVLC_DECLARE)
@@ -53,4 +54,5 @@ private:
 	libvlc_instance_t* Instance = nullptr;
 	void* Core = nullptr;
 	void* VLC = nullptr;
+	bool bHasDXVA2Modules = false;
 };

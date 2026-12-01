@@ -47,6 +47,7 @@ namespace
 		uint32 Height = 0;
 		uint32 Pitch = 0;
 		float AspectRatio = 1.0f;
+		ELBVLCDecodeMode DecodeMode = ELBVLCDecodeMode::Software;
 		SIZE_T Bytes = 0;
 
 		~FLBVLCVideoFormat()
@@ -81,14 +82,19 @@ namespace
 		*Width = FMath::Max(1, FMath::FloorToInt(SourceWidth * Scale));
 		*Height = FMath::Max(1, FMath::FloorToInt(SourceHeight * Scale));
 
+		// DXVA2 解码表面进入 vmem 前的 FourCC 是 DXA9（8 位）或 DXA0（10 位）。
+		const ELBVLCDecodeMode DecodeMode = FMemory::Memcmp(Chroma, "DXA9", 4) == 0
+			|| FMemory::Memcmp(Chroma, "DXA0", 4) == 0
+			? ELBVLCDecodeMode::HardwareDXVA2 : ELBVLCDecodeMode::Software;
 		FMemory::Memcpy(Chroma, "RGBA", 4);
 		*Pitch = Align(*Width * 4u, 32u);
 		*Lines = Align(*Height, 32u);
-		auto* Format = new FLBVLCVideoFormat{Channel, Channel.SetFormat()};
+		auto* Format = new FLBVLCVideoFormat{Channel, Channel.SetFormat(DecodeMode)};
 		Format->Width = *Width;
 		Format->Height = *Height;
 		Format->Pitch = *Pitch;
 		Format->AspectRatio = float(SourceWidth) / SourceHeight * Channel.PixelAspectRatio;
+		Format->DecodeMode = DecodeMode;
 		Format->Bytes = SIZE_T(*Pitch) * *Lines;
 		Format->Pixels = static_cast<uint8*>(FMemory::Malloc(Format->Bytes, 32));
 		FMemory::Memzero(Format->Pixels, Format->Bytes);
@@ -113,7 +119,8 @@ namespace
 	void DisplayVideo(void* Opaque, void* Picture)
 	{
 		auto& Format = *static_cast<FLBVLCVideoFormat*>(Opaque);
-		Format.Channel.Publish(Format.Generation, Format.Pixels, Format.Width, Format.Height, Format.Pitch, Format.AspectRatio);
+		Format.Channel.Publish(Format.Generation, Format.Pixels, Format.Width, Format.Height, Format.Pitch,
+			Format.AspectRatio, Format.DecodeMode);
 	}
 
 	constexpr libvlc_event_e PlayerEvents[] = {
@@ -148,7 +155,7 @@ namespace
 		}
 
 		bool Start(libvlc_instance_t* Instance, const FString& Source, const FLBVLCStreamOptions& Options,
-			float Volume, bool bMuted, float Rate)
+			float Volume, bool bMuted, float Rate, bool bTryHardware)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(LBVLC_Open);
 
@@ -163,6 +170,11 @@ namespace
 				: Native.libvlc_media_new_path(Instance, TCHAR_TO_UTF8(*NativePath));
 			if (Media)
 			{
+				if (bTryHardware)
+				{
+					// LibVLC 3 的 vmem 在 player 上关闭硬解，这个输入选项只覆盖当前媒体。
+					Native.libvlc_media_add_option(Media, ":avcodec-hw=dxva2");
+				}
 				if (bNetwork)
 				{
 					ConfigureStream(Media, Source, Options);
@@ -401,6 +413,14 @@ void FLBVLCChannel::Report(ELBVLCState State, ELBVLCError Error, FString Message
 	{
 		return;
 	}
+	if (State == ELBVLCState::Error && bMayRetryWithSoftware && !HasPresentedFrame()
+		&& (Error == ELBVLCError::PlaybackFailed
+			|| (Error == ELBVLCError::ConnectionTimeout && bSawHardwareFormat)))
+	{
+		bSoftwareRetryPending = true;
+		bAccepting.Store(false);
+		return;
+	}
 
 	Status.State = State;
 	Status.Error = Error;
@@ -457,17 +477,41 @@ void FLBVLCChannel::Cancel()
 {
 	FScopeLock Lock(&Mutex);
 	bAccepting.Store(false);
+	bSoftwareRetryPending = false;
 	Latest = INDEX_NONE;
 }
 
-uint64 FLBVLCChannel::SetFormat()
+void FLBVLCChannel::AllowSoftwareRetry()
+{
+	FScopeLock Lock(&Mutex);
+	bMayRetryWithSoftware = bAccepting.Load();
+}
+
+bool FLBVLCChannel::TakeSoftwareRetry()
+{
+	FScopeLock Lock(&Mutex);
+	if (!bSoftwareRetryPending)
+	{
+		return false;
+	}
+	bSoftwareRetryPending = false;
+	bMayRetryWithSoftware = false;
+	Status = {};
+	Latest = INDEX_NONE;
+	bAccepting.Store(true);
+	return true;
+}
+
+uint64 FLBVLCChannel::SetFormat(ELBVLCDecodeMode DecodeMode)
 {
 	FScopeLock Lock(&Mutex);
 	Latest = INDEX_NONE;
+	bSawHardwareFormat |= DecodeMode == ELBVLCDecodeMode::HardwareDXVA2;
 	return ++CurrentFormat;
 }
 
-void FLBVLCChannel::Publish(uint64 Format, const uint8* Source, uint32 Width, uint32 Height, uint32 Pitch, float AspectRatio)
+void FLBVLCChannel::Publish(uint64 Format, const uint8* Source, uint32 Width, uint32 Height, uint32 Pitch,
+	float AspectRatio, ELBVLCDecodeMode DecodeMode)
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(LBVLC_PublishFrame);
 	if (!AcceptsFrames())
@@ -521,6 +565,7 @@ void FLBVLCChannel::Publish(uint64 Format, const uint8* Source, uint32 Width, ui
 	{
 		Latest = SlotIndex;
 		LastFrameTime.Store(FPlatformTime::Seconds());
+		Status.DecodeMode = DecodeMode;
 		if (Status.State == ELBVLCState::Buffering && Status.BufferingPercent >= 100.0f)
 		{
 			Status.State = ELBVLCState::Playing;
@@ -558,7 +603,7 @@ bool FLBVLCWorker::Start()
 }
 
 uint64 FLBVLCWorker::Open(const FString& Source, bool bNetwork, const FLBVLCStreamOptions& Options,
-	float Volume, bool bMuted, float Rate, TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel)
+	float Volume, bool bMuted, float Rate, bool bPreferHardware, TSharedPtr<FLBVLCChannel, ESPMode::ThreadSafe> Channel)
 {
 	FScopeLock Lock(&Mutex);
 	if (Desired.bExit)
@@ -570,6 +615,7 @@ uint64 FLBVLCWorker::Open(const FString& Source, bool bNetwork, const FLBVLCStre
 	Desired.StreamOptions = Options;
 	Desired.Volume = Volume;
 	Desired.bMuted = bMuted;
+	Desired.bPreferHardware = bPreferHardware;
 	Desired.Rate = Rate;
 	Desired.Channel = MoveTemp(Channel);
 	Desired.bPaused = false;
@@ -646,6 +692,29 @@ uint32 FLBVLCWorker::Run()
 		float AppliedRate = 1.0f;
 		uint64 AppliedSeek = 0;
 		double LastResumeTime = 0.0;
+		const auto StartSession = [&](const FRequest& Request, bool bTryHardware)
+		{
+			FString Error;
+			if (libvlc_instance_t* Instance = Native.GetInstance(Error))
+			{
+				bTryHardware = bTryHardware && Native.CanTryDXVA2();
+				if (bTryHardware)
+				{
+					ActiveChannel->AllowSoftwareRetry();
+				}
+				Session = MakeUnique<FLBVLCSession>(Native, *ActiveChannel, Request.bNetwork);
+				LastResumeTime = FPlatformTime::Seconds();
+				if (!Session->Start(Instance, Request.Source, Request.StreamOptions, Request.Volume, Request.bMuted,
+					Request.Rate, bTryHardware))
+				{
+					Session.Reset();
+				}
+			}
+			else
+			{
+				ActiveChannel->Report(ELBVLCState::Error, ELBVLCError::RuntimeUnavailable, MoveTemp(Error));
+			}
+		};
 
 		while (true)
 		{
@@ -669,24 +738,14 @@ uint32 FLBVLCWorker::Run()
 
 				if (ActiveChannel && ActiveChannel->AcceptsFrames())
 				{
-					FString Error;
 					if (!Next.bNetwork && !FPlatformFileManager::Get().GetPlatformFile().FileExists(*Next.Source))
 					{
 						ActiveChannel->Report(ELBVLCState::Error, ELBVLCError::InvalidPath,
 							FString::Printf(TEXT("找不到本地视频文件：%s"), *Next.Source));
 					}
-					else if (libvlc_instance_t* Instance = Native.GetInstance(Error))
-					{
-						Session = MakeUnique<FLBVLCSession>(Native, *ActiveChannel, Next.bNetwork);
-						LastResumeTime = FPlatformTime::Seconds();
-						if (!Session->Start(Instance, Next.Source, Next.StreamOptions, Next.Volume, Next.bMuted, Next.Rate))
-						{
-							Session.Reset();
-						}
-					}
 					else
 					{
-						ActiveChannel->Report(ELBVLCState::Error, ELBVLCError::RuntimeUnavailable, MoveTemp(Error));
+					StartSession(Next, Next.bPreferHardware);
 					}
 				}
 				AppliedRevision.Store(Next.Revision);
@@ -737,6 +796,10 @@ uint32 FLBVLCWorker::Run()
 						Session.Reset();
 					}
 				}
+			}
+			if (!Session && ActiveChannel && ActiveChannel->TakeSoftwareRetry())
+			{
+				StartSession(Next, false);
 			}
 			Wake->Wait(Session ? 50u : MAX_uint32);
 		}

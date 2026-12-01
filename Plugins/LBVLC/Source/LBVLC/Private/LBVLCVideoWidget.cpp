@@ -269,6 +269,38 @@ TSharedRef<SWidget> ULBVLCVideoWidget::BuildControls(const TSharedRef<SWidget>& 
 		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
 		[
 			SNew(SCheckBox).Style(&Style.Toggle)
+			.ToolTipText(LOCTEXT("HWNextSource", "Try hardware decoding on the next open or replay."))
+			.IsChecked_Lambda([WeakWidget]
+			{
+				const auto* Widget = WeakWidget.Get();
+				return Widget && Widget->bPreferHardwareDecoding ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([WeakWidget](ECheckBoxState Checked)
+			{
+				if (auto* Widget = WeakWidget.Get())
+				{
+					Widget->SetPreferHardwareDecoding(Checked == ECheckBoxState::Checked);
+				}
+			})
+			[ SNew(STextBlock).TextStyle(&Style.Label).Text(LOCTEXT("HWDecode", "HW decode")) ]
+		]
+		+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 7, 0)
+		[
+			SNew(STextBlock).TextStyle(&Style.Caption)
+			.Text_Lambda([CurrentPlayer]
+			{
+				const auto* Current = CurrentPlayer();
+				const ELBVLCDecodeMode Mode = Current ? Current->GetDecodeMode() : ELBVLCDecodeMode::Unknown;
+				if (Mode == ELBVLCDecodeMode::HardwareDXVA2)
+				{
+					return LOCTEXT("ActiveHWDecode", "DXVA2");
+				}
+				return Mode == ELBVLCDecodeMode::Software ? LOCTEXT("ActiveSWDecode", "Software") : FText::GetEmpty();
+			})
+		]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 4, 0)
+		[
+			SNew(SCheckBox).Style(&Style.Toggle)
 			.IsChecked_Lambda([CurrentPlayer, WeakWidget]
 			{
 				const auto* Current = CurrentPlayer();

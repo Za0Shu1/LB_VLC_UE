@@ -52,6 +52,14 @@ enum class ELBVLCEndBehavior : uint8
 	ClearVideo
 };
 
+UENUM(BlueprintType)
+enum class ELBVLCDecodeMode : uint8
+{
+	Unknown,
+	Software,
+	HardwareDXVA2
+};
+
 USTRUCT(BlueprintType)
 struct FLBVLCVideoLimits
 {
@@ -114,6 +122,13 @@ public:
 	// Limits are applied when opening or reconnecting; the active decoder keeps its current format.
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
 	void SetVideoLimits(const FLBVLCVideoLimits& Limits);
+
+	// 在下一次打开、重播或重连时应用。
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	void SetPreferHardwareDecoding(bool bPreferHardware);
+
+	UFUNCTION(BlueprintPure, Category="LBVLC")
+	ELBVLCDecodeMode GetDecodeMode() const { return DecodeMode; }
 
 	// Starts the current local file again, including after Stop or Ended.
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
@@ -228,6 +243,8 @@ private:
 	float TimeSeconds = 0.0f;
 	float DurationSeconds = 0.0f;
 	float BufferingPercent = 0.0f;
+	ELBVLCDecodeMode DecodeMode = ELBVLCDecodeMode::Unknown;
+	bool bPreferHardwareDecoding = false;
 	float Volume = 1.0f;
 	float PlaybackRate = 1.0f;
 	ELBVLCEndBehavior EndBehavior = ELBVLCEndBehavior::KeepLastFrame;

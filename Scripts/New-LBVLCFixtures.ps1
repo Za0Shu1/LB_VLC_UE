@@ -1,6 +1,7 @@
 param(
     [ValidateRange(0, 86400)][int]$SoakSeconds = 0,
-    [ValidateSet(30, 60)][int]$SoakFps = 30
+    [ValidateSet(30, 60)][int]$SoakFps = 30,
+    [switch]$HardwareDecode
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,11 @@ if ($LASTEXITCODE) { throw 'FFmpeg blue fixture failed.' }
 & ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x180:rate=30' -t 0.5 -c:v libx264 -pix_fmt yuv420p (Join-Path $fixtures 'loop.mp4')
 if ($LASTEXITCODE) { throw 'FFmpeg loop fixture failed.' }
 Set-Content -LiteralPath (Join-Path $fixtures 'broken.mp4') -Value 'LBVLC invalid fixture' -Encoding ascii
+
+if ($HardwareDecode) {
+    & ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc=size=640x360:rate=30' -t 6 -pix_fmt yuv444p -c:v libx264 -profile:v high444 (Join-Path $fixtures 'software-444.mp4')
+    if ($LASTEXITCODE) { throw 'FFmpeg 4:4:4 fixture failed.' }
+}
 
 if ($SoakSeconds -gt 0) {
     $segment = Join-Path $fixtures "soak-segment-$SoakFps.mp4"

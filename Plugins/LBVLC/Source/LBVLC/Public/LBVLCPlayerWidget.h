@@ -25,6 +25,12 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="LBVLC")
 	FLBVLCVideoLimits VideoLimits;
 
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="LBVLC", meta=(DisplayName="优先硬件解码", ToolTip="下次打开或重播时优先使用 DXVA2，不能使用时自动回退软件解码。"))
+	bool bPreferHardwareDecoding = false;
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC")
+	void SetPreferHardwareDecoding(bool bPreferHardware);
+
 	UPROPERTY(EditAnywhere, Category="LBVLC")
 	bool bLoop = false;
 

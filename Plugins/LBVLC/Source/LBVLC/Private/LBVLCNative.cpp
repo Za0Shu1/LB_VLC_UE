@@ -81,11 +81,15 @@ bool FLBVLCNative::Load(FString& OutError)
 		Unload();
 		return false;
 	}
+	bHasDXVA2Modules = FPaths::FileExists(Runtime / TEXT("plugins/codec/libdxva2_plugin.dll"))
+		&& FPaths::FileExists(Runtime / TEXT("plugins/d3d9/libdirect3d9_filters_plugin.dll"))
+		&& FPaths::FileExists(Runtime / TEXT("plugins/video_chroma/libchain_plugin.dll"));
 	return true;
 }
 
 void FLBVLCNative::Unload()
 {
+	bHasDXVA2Modules = false;
 	if (Instance)
 	{
 		libvlc_release(Instance);
