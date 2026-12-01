@@ -137,6 +137,10 @@ TSharedRef<SWidget> ULBVLCVideoWidget::RebuildWidget()
 
 void ULBVLCVideoWidget::OpenInput(const FString& Input)
 {
+	if (MonitorSource)
+	{
+		return;
+	}
 	if (ULBVLCPlayer* Current = GetPlayer())
 	{
 		const FString Value = Input.TrimStartAndEnd();
@@ -159,6 +163,23 @@ TSharedRef<SWidget> ULBVLCVideoWidget::BuildControls(const TSharedRef<SWidget>& 
 	{
 		const auto* Widget = WeakWidget.Get();
 		return Widget ? Widget->GetExistingPlayer() : nullptr;
+	};
+	const auto MonitorOnly = [WeakWidget]
+	{
+		const auto* Widget = WeakWidget.Get();
+		return Widget && Widget->MonitorSource ? EVisibility::Visible : EVisibility::Collapsed;
+	};
+	const auto RegularOnly = [MonitorOnly]
+	{
+		return MonitorOnly() == EVisibility::Visible ? EVisibility::Collapsed : EVisibility::Visible;
+	};
+	const auto RequestMonitorStream = [WeakWidget](ELBVLCMonitorStream Stream)
+	{
+		if (auto* Widget = WeakWidget.Get())
+		{
+			Widget->SetMonitorView(true, Stream);
+		}
+		return FReply::Handled();
 	};
 	auto Input = SNew(SEditableTextBox)
 		.Style(&Style.Source)
@@ -371,7 +392,45 @@ TSharedRef<SWidget> ULBVLCVideoWidget::BuildControls(const TSharedRef<SWidget>& 
 		SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight().Padding(10, 9)
 		[
-			SNew(SHorizontalBox)
+			SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6, 4)).Visibility_Lambda(MonitorOnly)
+			+ SWrapBox::Slot().VAlign(VAlign_Center)
+			[
+				SNew(STextBlock).TextStyle(&Style.Caption).Text_Lambda([WeakWidget]
+				{
+					const auto* Widget = WeakWidget.Get();
+					return Widget && Widget->MonitorSource ? Widget->MonitorSource->CameraName : FText::GetEmpty();
+				})
+			]
+			+ SWrapBox::Slot().VAlign(VAlign_Center)
+			[
+				SNew(STextBlock).TextStyle(&Style.Caption).Text_Lambda([WeakWidget]
+				{
+					const auto* Widget = WeakWidget.Get();
+					const auto Active = Widget ? Widget->GetActiveMonitorStream() : ELBVLCMonitorStream::None;
+					switch (Active)
+					{
+					case ELBVLCMonitorStream::Main: return LOCTEXT("MonitorActiveMain", "主码流");
+					case ELBVLCMonitorStream::Sub: return LOCTEXT("MonitorActiveSub", "子码流");
+					default: return LOCTEXT("MonitorActiveNone", "无画面");
+					}
+				})
+			]
+			+ SWrapBox::Slot()
+			[
+				SNew(SButton).ButtonStyle(&Style.Button).TextStyle(&Style.Label)
+					.Text(LOCTEXT("MonitorOverview", "宫格")).ToolTipText(LOCTEXT("MonitorOverviewTip", "请求子码流"))
+					.OnClicked_Lambda([RequestMonitorStream] { return RequestMonitorStream(ELBVLCMonitorStream::Sub); })
+			]
+			+ SWrapBox::Slot()
+			[
+				SNew(SButton).ButtonStyle(&Style.Button).TextStyle(&Style.Label)
+					.Text(LOCTEXT("MonitorDetail", "单路")).ToolTipText(LOCTEXT("MonitorDetailTip", "请求主码流"))
+					.OnClicked_Lambda([RequestMonitorStream] { return RequestMonitorStream(ELBVLCMonitorStream::Main); })
+			]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(10, 9)
+		[
+			SNew(SHorizontalBox).Visibility_Lambda(RegularOnly)
 			+ SHorizontalBox::Slot().FillWidth(1.0f)[ Input ]
 			+ SHorizontalBox::Slot().AutoWidth().Padding(7, 0, 0, 0)
 			[
@@ -399,12 +458,12 @@ TSharedRef<SWidget> ULBVLCVideoWidget::BuildControls(const TSharedRef<SWidget>& 
 		]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
-			SNew(SBox).HeightOverride(1.0f)
+			SNew(SBox).HeightOverride(1.0f).Visibility_Lambda(RegularOnly)
 			[ SNew(SImage).Image(&Style.Divider) ]
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(10, 1)
 		[
-			SNew(SBox).HeightOverride(24.0f)
+			SNew(SBox).HeightOverride(24.0f).Visibility_Lambda(RegularOnly)
 			[
 				SNew(SOverlay)
 				+ SOverlay::Slot().VAlign(VAlign_Center).Padding(6, 0)
@@ -437,7 +496,7 @@ TSharedRef<SWidget> ULBVLCVideoWidget::BuildControls(const TSharedRef<SWidget>& 
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(10, 0, 10, 9)
 		[
-			SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(10, 5))
+			SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(10, 5)).Visibility_Lambda(RegularOnly)
 			+ SWrapBox::Slot()[ Transport ]
 			+ SWrapBox::Slot().FillEmptySpace(true).HAlign(HAlign_Right)[ Options ]
 		]

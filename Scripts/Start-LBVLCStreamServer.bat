@@ -8,7 +8,7 @@ if "%~1"=="" goto prompt
 exit /b %errorlevel%
 
 :prompt
-"%LBVLC_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -Command "$video = (Read-Host 'Enter a source path, or press Enter for Caminandes-3-Llamigos.mp4').Trim().Trim([char]34); if ([string]::IsNullOrWhiteSpace($video)) { & $env:LBVLC_STREAM_SCRIPT } else { & $env:LBVLC_STREAM_SCRIPT -SourceVideo $video }"
+"%LBVLC_POWERSHELL%" -NoProfile -ExecutionPolicy Bypass -File "%LBVLC_STREAM_SCRIPT%" -Prompt
 set "LBVLC_EXIT=%errorlevel%"
 if not "%LBVLC_EXIT%"=="0" pause
 exit /b %LBVLC_EXIT%

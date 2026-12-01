@@ -413,8 +413,9 @@ void FLBVLCChannel::Report(ELBVLCState State, ELBVLCError Error, FString Message
 	{
 		return;
 	}
+	// 连接失败可能发生在解码前。网络流在收到硬解格式前仍按连接策略重试。
 	if (State == ELBVLCState::Error && bMayRetryWithSoftware && !HasPresentedFrame()
-		&& (Error == ELBVLCError::PlaybackFailed
+		&& ((Error == ELBVLCError::PlaybackFailed && (!bNetwork || bSawHardwareFormat))
 			|| (Error == ELBVLCError::ConnectionTimeout && bSawHardwareFormat)))
 	{
 		bSoftwareRetryPending = true;
@@ -557,6 +558,7 @@ void FLBVLCChannel::Publish(uint64 Format, const uint8* Source, uint32 Width, ui
 	Slot->Height = Height;
 	Slot->Pitch = Pitch;
 	Slot->AspectRatio = AspectRatio;
+	Slot->DecodeMode = DecodeMode;
 	Slot->Resize(Pitch * Height);
 	FMemory::Memcpy(Slot->Pixels.GetData(), Source, Slot->Pixels.Num());
 
@@ -565,7 +567,6 @@ void FLBVLCChannel::Publish(uint64 Format, const uint8* Source, uint32 Width, ui
 	{
 		Latest = SlotIndex;
 		LastFrameTime.Store(FPlatformTime::Seconds());
-		Status.DecodeMode = DecodeMode;
 		if (Status.State == ELBVLCState::Buffering && Status.BufferingPercent >= 100.0f)
 		{
 			Status.State = ELBVLCState::Playing;

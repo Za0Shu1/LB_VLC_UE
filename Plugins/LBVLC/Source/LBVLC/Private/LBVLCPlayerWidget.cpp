@@ -15,6 +15,10 @@ const FText ULBVLCPlayerWidget::GetPaletteCategory()
 
 ULBVLCPlayer* ULBVLCPlayerWidget::GetPlayer()
 {
+	if (MonitorSource)
+	{
+		return GetMonitorPlayer();
+	}
 	if (!Player && !IsDesignTime())
 	{
 		Player = ULBVLCPlayer::CreatePlayer(this);
@@ -36,6 +40,88 @@ void ULBVLCPlayerWidget::SetPreferHardwareDecoding(bool bPreferHardware)
 	}
 }
 
+void ULBVLCPlayerWidget::SetMonitorSource(ULBVLCMonitorSource* Source)
+{
+	if (MonitorSource == Source)
+	{
+		return;
+	}
+	DetachMonitor();
+	if (Source && Player)
+	{
+		Player->OnTextureChanged.RemoveDynamic(this, &ULBVLCPlayerWidget::UpdateImage);
+		Player->Stop();
+	}
+	else if (!Source && Player)
+	{
+		Player->OnTextureChanged.AddUniqueDynamic(this, &ULBVLCPlayerWidget::UpdateImage);
+	}
+	MonitorSource = Source;
+	if (Source && bAutoPlay && GetCachedWidget().IsValid())
+	{
+		bMonitorRequested = true;
+	}
+	RefreshMonitorView();
+	const auto* Current = GetExistingPlayer();
+	UpdateImage(Current ? Current->GetVideoTexture() : nullptr);
+}
+
+void ULBVLCPlayerWidget::SetMonitorView(bool bVisible, ELBVLCMonitorStream Stream)
+{
+	bMonitorRequested = true;
+	bMonitorPageVisible = bVisible;
+	MonitorStream = Stream;
+	RefreshMonitorView();
+}
+
+ELBVLCMonitorStream ULBVLCPlayerWidget::GetActiveMonitorStream() const
+{
+	return Monitor ? Monitor->GetActiveStream() : ELBVLCMonitorStream::None;
+}
+
+void ULBVLCPlayerWidget::SetVisibility(ESlateVisibility InVisibility)
+{
+	Super::SetVisibility(InVisibility);
+	RefreshMonitorView();
+}
+
+void ULBVLCPlayerWidget::RefreshMonitorView()
+{
+	if (!bMonitorRequested || !MonitorSource || IsDesignTime())
+	{
+		return;
+	}
+	const bool bVisible = bMonitorPageVisible && IsVisible();
+	if (Monitor)
+	{
+		Monitor->SetView(this, MonitorStream, bVisible);
+		return;
+	}
+	if (UWorld* World = GetWorld())
+	{
+		if (auto* Subsystem = World->GetSubsystem<ULBVLCMonitorSubsystem>())
+		{
+			Monitor = Subsystem->AcquireMonitor(MonitorSource, this, MonitorStream, bVisible);
+			if (Monitor)
+			{
+				auto* Current = Monitor->GetPlayer();
+				Current->OnTextureChanged.AddUniqueDynamic(this, &ULBVLCPlayerWidget::UpdateImage);
+				UpdateImage(Current->GetVideoTexture());
+			}
+		}
+	}
+}
+
+void ULBVLCPlayerWidget::DetachMonitor()
+{
+	if (Monitor)
+	{
+		Monitor->GetPlayer()->OnTextureChanged.RemoveDynamic(this, &ULBVLCPlayerWidget::UpdateImage);
+		Monitor->ReleaseView(this);
+		Monitor = nullptr;
+	}
+}
+
 TSharedRef<SWidget> ULBVLCPlayerWidget::RebuildWidget()
 {
 	Brush = MakeShared<FSlateBrush>();
@@ -49,7 +135,8 @@ TSharedRef<SWidget> ULBVLCPlayerWidget::RebuildWidget()
 			.Image_Lambda([KeepBrush = Brush] { return KeepBrush.Get(); })
 		];
 
-	UpdateImage(Player ? Player->GetVideoTexture() : nullptr);
+	const auto* Current = GetExistingPlayer();
+	UpdateImage(Current ? Current->GetVideoTexture() : nullptr);
 	return Layout;
 }
 
@@ -58,7 +145,17 @@ void ULBVLCPlayerWidget::OnWidgetRebuilt()
 	Super::OnWidgetRebuilt();
 
 	const UWorld* World = GetWorld();
-	if (!bAutoPlay || (StreamUrl.IsEmpty() && VideoFilePath.IsEmpty()) || IsDesignTime() || !World || !World->IsGameWorld())
+	if (IsDesignTime() || !World || !World->IsGameWorld())
+	{
+		return;
+	}
+	if (MonitorSource)
+	{
+		bMonitorRequested |= bAutoPlay;
+		RefreshMonitorView();
+		return;
+	}
+	if (!bAutoPlay || (StreamUrl.IsEmpty() && VideoFilePath.IsEmpty()))
 	{
 		return;
 	}
@@ -85,7 +182,8 @@ void ULBVLCPlayerWidget::UpdateImage(UTexture2D* Texture)
 	if (Brush)
 	{
 		Brush->SetResourceObject(Texture);
-		const float Aspect = Texture && Player ? Player->GetVideoAspectRatio() : 16.0f / 9.0f;
+		const auto* Current = GetExistingPlayer();
+		const float Aspect = Texture && Current ? Current->GetVideoAspectRatio() : 16.0f / 9.0f;
 		Brush->ImageSize = FVector2D(Aspect * 90.0, 90.0);
 		Brush->TintColor = Texture ? FLinearColor::White : FLinearColor::Black;
 	}
@@ -100,6 +198,8 @@ void ULBVLCPlayerWidget::ReleaseSlateResources(bool bReleaseChildren)
 	UpdateImage(nullptr);
 	Image.Reset();
 	Brush.Reset();
+	DetachMonitor();
+	bMonitorRequested = false;
 	if (Player)
 	{
 		Player->Stop();

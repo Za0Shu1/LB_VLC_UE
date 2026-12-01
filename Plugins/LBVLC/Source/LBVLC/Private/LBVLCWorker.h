@@ -19,6 +19,7 @@ struct FLBVLCFrame
 	uint32 Height = 0;
 	uint32 Pitch = 0;
 	float AspectRatio = 1.0f;
+	ELBVLCDecodeMode DecodeMode = ELBVLCDecodeMode::Unknown;
 };
 
 struct FLBVLCStatus
@@ -29,7 +30,6 @@ struct FLBVLCStatus
 	int64 TimeMs = -1;
 	int64 DurationMs = -1;
 	float BufferingPercent = 0.0f;
-	ELBVLCDecodeMode DecodeMode = ELBVLCDecodeMode::Unknown;
 	bool bSeekable = false;
 	bool bCanPause = false;
 };
@@ -37,7 +37,8 @@ struct FLBVLCStatus
 class FLBVLCChannel final
 {
 public:
-	explicit FLBVLCChannel(const FLBVLCVideoLimits& InVideoLimits) : VideoLimits(InVideoLimits) {}
+	FLBVLCChannel(const FLBVLCVideoLimits& InVideoLimits, bool bInNetwork)
+		: VideoLimits(InVideoLimits), bNetwork(bInNetwork) {}
 
 	FLBVLCStatus ReadStatus();
 	void Report(ELBVLCState State, ELBVLCError Error = ELBVLCError::None, FString Message = {});
@@ -62,6 +63,7 @@ public:
 	float PixelAspectRatio = 1.0f;
 
 private:
+	const bool bNetwork;
 	FCriticalSection Mutex;
 	TAtomic<bool> bAccepting{true};
 	TAtomic<double> LastFrameTime{0.0};

@@ -48,7 +48,12 @@ void ULBVLCPlayer::OpenFile(const FString& FilePath)
 
 void ULBVLCPlayer::OpenStream(const FString& Url, const FLBVLCStreamOptions& Options)
 {
-	FString Address = Url.TrimStartAndEnd();
+	OpenStreamInternal(Url, Options, {});
+}
+
+bool ULBVLCPlayer::NormalizeStreamUrl(const FString& Url, FString& Address)
+{
+	Address = Url.TrimStartAndEnd();
 	const int32 Separator = Address.Find(TEXT("://"));
 	const FString Protocol = Separator > 0 ? Address.Left(Separator).ToLower() : FString();
 	bool bValid = Protocol == TEXT("rtsp") || Protocol == TEXT("rtmp");
@@ -72,7 +77,19 @@ void ULBVLCPlayer::OpenStream(const FString& Url, const FLBVLCStreamOptions& Opt
 		}
 		Address = Protocol + Address.Mid(Separator);
 	}
-	OpenSource(MoveTemp(Address), true, Options, bValid ? ELBVLCError::None : ELBVLCError::InvalidStreamUrl);
+	return bValid;
+}
+
+void ULBVLCPlayer::OpenStreamInternal(const FString& Url, const FLBVLCStreamOptions& Options, FString FallbackSource)
+{
+	FString Address;
+	const bool bValid = NormalizeStreamUrl(Url, Address);
+	if (Address == FallbackSource)
+	{
+		FallbackSource.Reset();
+	}
+	OpenSource(MoveTemp(Address), true, Options, bValid ? ELBVLCError::None : ELBVLCError::InvalidStreamUrl,
+		MoveTemp(FallbackSource));
 }
 
 void ULBVLCPlayer::SetVideoLimits(const FLBVLCVideoLimits& Limits)
@@ -99,7 +116,7 @@ bool ULBVLCPlayer::Replay()
 }
 
 void ULBVLCPlayer::OpenSource(FString NewSource, bool bNetwork, const FLBVLCStreamOptions& Options,
-	ELBVLCError ValidationError)
+	ELBVLCError ValidationError, FString FallbackSource)
 {
 	check(IsInGameThread());
 	if (bWorldClosed)
@@ -116,6 +133,8 @@ void ULBVLCPlayer::OpenSource(FString NewSource, bool bNetwork, const FLBVLCStre
 	Retries = 0;
 	bNetworkSource = bNetwork;
 	Source = MoveTemp(NewSource);
+	SwitchFallbackSource = MoveTemp(FallbackSource);
+	bUsingSwitchFallback = false;
 	StreamOptions = Options;
 	StreamOptions.TimeoutSeconds = FMath::IsFinite(Options.TimeoutSeconds)
 		? FMath::Clamp(Options.TimeoutSeconds, 1.0f, 120.0f) : 10.0f;
@@ -131,7 +150,7 @@ void ULBVLCPlayer::StartAttempt(ELBVLCError ValidationError)
 	const uint64 CurrentRequest = Request;
 	LastError = ELBVLCError::None;
 	ResetTimeline();
-	auto NewChannel = MakeShared<FLBVLCChannel, ESPMode::ThreadSafe>(VideoLimits);
+	auto NewChannel = MakeShared<FLBVLCChannel, ESPMode::ThreadSafe>(VideoLimits, bNetworkSource);
 	Channel = NewChannel;
 	if (!Worker && ValidationError == ELBVLCError::None)
 	{
@@ -244,6 +263,8 @@ void ULBVLCPlayer::Stop()
 	}
 	LastError = ELBVLCError::None;
 	RetryAt = 0.0;
+	SwitchFallbackSource.Reset();
+	bUsingSwitchFallback = false;
 	ResetTimeline();
 	StopRevision = Worker ? Worker->Close() : 0;
 	SetTexture(nullptr);
@@ -332,6 +353,16 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 		{
 			Worker->Close();
 		}
+		if (!SwitchFallbackSource.IsEmpty())
+		{
+			// 切换首帧失败时恢复上次出画的码流，后续按原连接参数重连。
+			++Request;
+			Source = MoveTemp(SwitchFallbackSource);
+			SwitchFallbackSource.Reset();
+			bUsingSwitchFallback = true;
+			StartAttempt();
+			return true;
+		}
 		ResetTimeline();
 		const bool bRetryable = Status.Error == ELBVLCError::ConnectionTimeout
 			|| Status.Error == ELBVLCError::StreamInterrupted || Status.Error == ELBVLCError::PlaybackFailed;
@@ -373,7 +404,6 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 	bSeekable = Status.bSeekable;
 	bCanPause = Status.bCanPause;
 	BufferingPercent = Status.BufferingPercent;
-	DecodeMode = Status.DecodeMode;
 	if (Status.State != ELBVLCState::Ended)
 	{
 		UpdateState(Status.State);
@@ -443,6 +473,8 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 		Target->UpdateTextureRegions(0, 1, &Upload->Region, Frame->Pitch, 4, Frame->Pixels.GetData(),
 			[Upload](uint8*, const FUpdateTextureRegion2D*) {});
 		++LBVLCDiagnostics::SubmittedFrames;
+		SwitchFallbackSource.Reset();
+		DecodeMode = Frame->DecodeMode;
 		VideoAspectRatio = Frame->AspectRatio;
 		SetTexture(Target);
 	}

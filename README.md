@@ -30,6 +30,10 @@ Windows DXVA2 硬解需要同一版本运行库中的 `plugins/codec/libdxva2_pl
 
 测试样片为 Blender 的 *Caminandes 3: Llamigos*。[原片](https://www.youtube.com/watch?v=SkVqJ1SGeL0) · [下载来源](https://web1.fernandoruizrico.com/test-audio-and-video/) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
 
+## 试播监控流
+
+准备 MediaMTX 和 FFmpeg 后双击 `Scripts/Start-LBVLCStreamServer.bat`，回车选默认视频，输入 `y` 同时输出主、子码流。监控片源可以在编辑器里配置，也可以在接口返回地址后由蓝图创建。 [摄像头配置与验证](Plugins/LBVLC/Docs/使用说明.md#接入摄像头监控)
+
 ## 文档
 
 - UMG、蓝图、场景材质和本机推流。 [使用说明](Plugins/LBVLC/Docs/使用说明.md)

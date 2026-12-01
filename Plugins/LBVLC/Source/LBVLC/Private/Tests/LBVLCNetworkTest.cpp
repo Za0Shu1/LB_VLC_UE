@@ -52,13 +52,19 @@ namespace
 			switch (Phase)
 			{
 			case EPhase::Start:
-				if (!StartPublisher())
-				{
-					return true;
-				}
 				Player->SetMuted(true);
 				Player->OpenStream(Rtsp, Options);
-				Advance(EPhase::Tcp);
+				Advance(EPhase::WaitForPublisher);
+				break;
+			case EPhase::WaitForPublisher:
+				if (State == ELBVLCState::Reconnecting)
+				{
+					if (!StartPublisher())
+					{
+						return true;
+					}
+					Advance(EPhase::Tcp);
+				}
 				break;
 			case EPhase::Tcp:
 				if (bHasVideo)
@@ -158,7 +164,7 @@ namespace
 		}
 
 	private:
-		enum class EPhase { Start, Tcp, Disconnect, Recovery, Udp, Rtmp, Local, Timeout, Cancel, Idle };
+		enum class EPhase { Start, WaitForPublisher, Tcp, Disconnect, Recovery, Udp, Rtmp, Local, Timeout, Cancel, Idle };
 
 		void CheckStreamTexture(const TCHAR* Protocol)
 		{
@@ -169,7 +175,8 @@ namespace
 				Width <= 640 && Height <= 360);
 			Test.TestEqual(FString::Printf(TEXT("%s 实际使用的解码模式"), Protocol), Player->GetDecodeMode(),
 				bExpectDXVA2 ? ELBVLCDecodeMode::HardwareDXVA2 : ELBVLCDecodeMode::Software);
-			Test.AddInfo(FString::Printf(TEXT("%s gets a %d x %d texture"), Protocol, Width, Height));
+			Test.AddInfo(FString::Printf(TEXT("%s gets a %d x %d texture, decode mode %d"),
+				Protocol, Width, Height, int32(Player->GetDecodeMode())));
 		}
 
 		void Advance(EPhase Next)

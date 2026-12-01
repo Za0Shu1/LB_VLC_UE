@@ -1,7 +1,7 @@
 #pragma once
 
 #include "Components/Widget.h"
-#include "LBVLCPlayer.h"
+#include "LBVLCMonitor.h"
 #include "LBVLCPlayerWidget.generated.h"
 
 class SImage;
@@ -40,9 +40,26 @@ public:
 	UPROPERTY(EditAnywhere, Category="LBVLC", meta=(ToolTip="Start playback when the widget is constructed in a game world."))
 	bool bAutoPlay = false;
 
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="LBVLC|监控", meta=(DisplayName="监控片源"))
+	TObjectPtr<ULBVLCMonitorSource> MonitorSource;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="LBVLC|监控", meta=(DisplayName="初始码流"))
+	ELBVLCMonitorStream MonitorStream = ELBVLCMonitorStream::Sub;
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC|监控")
+	void SetMonitorSource(ULBVLCMonitorSource* Source);
+
+	// 切换页面或宫格/详情时，由持有控件的蓝图同步显示状态。
+	UFUNCTION(BlueprintCallable, Category="LBVLC|监控")
+	void SetMonitorView(bool bVisible, ELBVLCMonitorStream Stream);
+
+	UFUNCTION(BlueprintPure, Category="LBVLC|监控")
+	ELBVLCMonitorStream GetActiveMonitorStream() const;
+
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
 	ULBVLCPlayer* GetPlayer();
 
+	virtual void SetVisibility(ESlateVisibility InVisibility) override;
 	virtual void ReleaseSlateResources(bool bReleaseChildren) override;
 
 #if WITH_EDITOR
@@ -53,15 +70,24 @@ protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void OnWidgetRebuilt() override;
 
-	ULBVLCPlayer* GetExistingPlayer() const { return Player; }
+	ULBVLCPlayer* GetExistingPlayer() const { return MonitorSource ? GetMonitorPlayer() : Player.Get(); }
 
 private:
+	ULBVLCPlayer* GetMonitorPlayer() const { return Monitor ? Monitor->GetPlayer() : nullptr; }
+	void RefreshMonitorView();
+	void DetachMonitor();
+
 	UFUNCTION()
 	void UpdateImage(UTexture2D* Texture);
 
 	UPROPERTY(Transient)
 	TObjectPtr<ULBVLCPlayer> Player;
 
+	UPROPERTY(Transient)
+	TObjectPtr<ULBVLCMonitorSession> Monitor;
+
+	bool bMonitorRequested = false;
+	bool bMonitorPageVisible = true;
 	TSharedPtr<FSlateBrush> Brush;
 	TSharedPtr<SImage> Image;
 };

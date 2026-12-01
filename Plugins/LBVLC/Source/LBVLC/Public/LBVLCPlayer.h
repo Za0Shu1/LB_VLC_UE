@@ -7,6 +7,8 @@
 
 class FLBVLCChannel;
 class FLBVLCWorker;
+class ULBVLCMonitorSession;
+class ULBVLCMonitorSource;
 struct FLBVLCUpload;
 class UTexture2D;
 class UWorld;
@@ -214,8 +216,14 @@ public:
 	virtual void BeginDestroy() override;
 
 private:
+	friend class ULBVLCMonitorSession;
+	friend class ULBVLCMonitorSource;
+
+	static bool NormalizeStreamUrl(const FString& Url, FString& Address);
 	bool Tick(float DeltaSeconds);
-	void OpenSource(FString Source, bool bNetwork, const FLBVLCStreamOptions& Options, ELBVLCError ValidationError);
+	void OpenStreamInternal(const FString& Url, const FLBVLCStreamOptions& Options, FString FallbackSource);
+	void OpenSource(FString Source, bool bNetwork, const FLBVLCStreamOptions& Options, ELBVLCError ValidationError,
+		FString FallbackSource = {});
 	void StartAttempt(ELBVLCError ValidationError = ELBVLCError::None);
 	void ResetTimeline();
 	void ApplyControls();
@@ -233,6 +241,7 @@ private:
 	uint64 Request = 0;
 	uint64 StopRevision = 0;
 	FString Source;
+	FString SwitchFallbackSource;
 	FLBVLCStreamOptions StreamOptions;
 	FLBVLCVideoLimits VideoLimits;
 	double RetryAt = 0.0;
@@ -249,6 +258,7 @@ private:
 	float PlaybackRate = 1.0f;
 	ELBVLCEndBehavior EndBehavior = ELBVLCEndBehavior::KeepLastFrame;
 	bool bNetworkSource = false;
+	bool bUsingSwitchFallback = false;
 	bool bLooping = false;
 	bool bMuted = false;
 	bool bSeekable = false;
