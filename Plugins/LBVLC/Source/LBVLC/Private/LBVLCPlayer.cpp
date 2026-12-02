@@ -41,6 +41,10 @@ ULBVLCPlayer* ULBVLCPlayer::CreatePlayer(UObject* Owner)
 
 void ULBVLCPlayer::OpenFile(const FString& FilePath)
 {
+	if (bMonitorManaged)
+	{
+		return;
+	}
 	const bool bValid = !FilePath.IsEmpty() && !FilePath.Contains(TEXT("://"));
 	OpenSource(bValid ? FPaths::ConvertRelativePathToFull(FPaths::ProjectDir(), FilePath) : FString(),
 		false, {}, bValid ? ELBVLCError::None : ELBVLCError::InvalidPath);
@@ -48,7 +52,10 @@ void ULBVLCPlayer::OpenFile(const FString& FilePath)
 
 void ULBVLCPlayer::OpenStream(const FString& Url, const FLBVLCStreamOptions& Options)
 {
-	OpenStreamInternal(Url, Options, {});
+	if (!bMonitorManaged)
+	{
+		OpenStreamInternal(Url, Options);
+	}
 }
 
 bool ULBVLCPlayer::NormalizeStreamUrl(const FString& Url, FString& Address)
@@ -80,16 +87,57 @@ bool ULBVLCPlayer::NormalizeStreamUrl(const FString& Url, FString& Address)
 	return bValid;
 }
 
-void ULBVLCPlayer::OpenStreamInternal(const FString& Url, const FLBVLCStreamOptions& Options, FString FallbackSource)
+void ULBVLCPlayer::OpenStreamInternal(const FString& Url, const FLBVLCStreamOptions& Options)
 {
 	FString Address;
 	const bool bValid = NormalizeStreamUrl(Url, Address);
-	if (Address == FallbackSource)
+	OpenSource(MoveTemp(Address), true, Options, bValid ? ELBVLCError::None : ELBVLCError::InvalidStreamUrl);
+}
+
+bool ULBVLCPlayer::AdoptReadyStream(ULBVLCPlayer& Candidate, bool bAutoReconnect)
+{
+	if (bWorldClosed || !Candidate.VideoTexture || !Candidate.Channel || !Candidate.Channel->AcceptsFrames())
 	{
-		FallbackSource.Reset();
+		return false;
 	}
-	OpenSource(MoveTemp(Address), true, Options, bValid ? ELBVLCError::None : ELBVLCError::InvalidStreamUrl,
-		MoveTemp(FallbackSource));
+	const uint64 CurrentRequest = ++Request;
+	if (Channel)
+	{
+		Channel->Cancel();
+	}
+	if (Worker)
+	{
+		Worker->RequestExit();
+	}
+	Worker = MoveTemp(Candidate.Worker);
+	Channel = MoveTemp(Candidate.Channel);
+	Source = MoveTemp(Candidate.Source);
+	StreamOptions = Candidate.StreamOptions;
+	StreamOptions.bAutoReconnect = bAutoReconnect;
+	VideoLimits = Candidate.VideoLimits;
+	bPreferHardwareDecoding = Candidate.bPreferHardwareDecoding;
+	bNetworkSource = true;
+	StopRevision = 0;
+	RetryAt = 0.0;
+	Retries = 0;
+	LastError = ELBVLCError::None;
+	ResetTimeline();
+	DecodeMode = Candidate.DecodeMode;
+	VideoAspectRatio = Candidate.VideoAspectRatio;
+	for (int32 Index = 0; Index < UE_ARRAY_COUNT(UploadsInFlight); ++Index)
+	{
+		UploadsInFlight[Index] = MoveTemp(Candidate.UploadsInFlight[Index]);
+	}
+	UTexture2D* Texture = Candidate.VideoTexture.Get();
+	Candidate.VideoTexture = nullptr;
+	ApplyControls();
+	EnsureTicking();
+	SetTexture(Texture);
+	if (CurrentRequest == Request)
+	{
+		UpdateState(Candidate.State);
+	}
+	return true;
 }
 
 void ULBVLCPlayer::SetVideoLimits(const FLBVLCVideoLimits& Limits)
@@ -107,7 +155,7 @@ void ULBVLCPlayer::SetPreferHardwareDecoding(bool bPreferHardware)
 bool ULBVLCPlayer::Replay()
 {
 	check(IsInGameThread());
-	if (!CanReplay())
+	if (bMonitorManaged || !CanReplay())
 	{
 		return false;
 	}
@@ -116,7 +164,7 @@ bool ULBVLCPlayer::Replay()
 }
 
 void ULBVLCPlayer::OpenSource(FString NewSource, bool bNetwork, const FLBVLCStreamOptions& Options,
-	ELBVLCError ValidationError, FString FallbackSource)
+	ELBVLCError ValidationError)
 {
 	check(IsInGameThread());
 	if (bWorldClosed)
@@ -133,8 +181,6 @@ void ULBVLCPlayer::OpenSource(FString NewSource, bool bNetwork, const FLBVLCStre
 	Retries = 0;
 	bNetworkSource = bNetwork;
 	Source = MoveTemp(NewSource);
-	SwitchFallbackSource = MoveTemp(FallbackSource);
-	bUsingSwitchFallback = false;
 	StreamOptions = Options;
 	StreamOptions.TimeoutSeconds = FMath::IsFinite(Options.TimeoutSeconds)
 		? FMath::Clamp(Options.TimeoutSeconds, 1.0f, 120.0f) : 10.0f;
@@ -195,7 +241,7 @@ void ULBVLCPlayer::ResetTimeline()
 bool ULBVLCPlayer::Seek(float Seconds)
 {
 	check(IsInGameThread());
-	if (!Worker || !Channel || !Channel->AcceptsFrames() || !bSeekable || !FMath::IsFinite(Seconds))
+	if (bMonitorManaged || !Worker || !Channel || !Channel->AcceptsFrames() || !bSeekable || !FMath::IsFinite(Seconds))
 	{
 		return false;
 	}
@@ -242,13 +288,21 @@ void ULBVLCPlayer::ApplyControls()
 void ULBVLCPlayer::SetPaused(bool bPaused)
 {
 	check(IsInGameThread());
-	if (Worker && Channel && Channel->AcceptsFrames())
+	if (!bMonitorManaged && Worker && Channel && Channel->AcceptsFrames())
 	{
 		Worker->Pause(bPaused);
 	}
 }
 
 void ULBVLCPlayer::Stop()
+{
+	if (!bMonitorManaged)
+	{
+		StopInternal();
+	}
+}
+
+void ULBVLCPlayer::StopInternal()
 {
 	check(IsInGameThread());
 	if (!Channel && (State == ELBVLCState::Idle || State == ELBVLCState::Stopping))
@@ -263,8 +317,6 @@ void ULBVLCPlayer::Stop()
 	}
 	LastError = ELBVLCError::None;
 	RetryAt = 0.0;
-	SwitchFallbackSource.Reset();
-	bUsingSwitchFallback = false;
 	ResetTimeline();
 	StopRevision = Worker ? Worker->Close() : 0;
 	SetTexture(nullptr);
@@ -291,7 +343,7 @@ void ULBVLCPlayer::HandleWorldCleanup(UWorld* World, bool bSessionEnded, bool bC
 	if (World == PlaybackWorld.Get())
 	{
 		bWorldClosed = true;
-		Stop();
+		StopInternal();
 	}
 }
 
@@ -334,6 +386,8 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 		if (StopRevision && Worker && Worker->GetAppliedRevision() >= StopRevision)
 		{
 			StopRevision = 0;
+			Worker->RequestExit();
+			Worker.Reset();
 			UpdateState(ELBVLCState::Idle);
 		}
 		if (CurrentRequest == Request && !StopRevision)
@@ -353,16 +407,6 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 		{
 			Worker->Close();
 		}
-		if (!SwitchFallbackSource.IsEmpty())
-		{
-			// 切换首帧失败时恢复上次出画的码流，后续按原连接参数重连。
-			++Request;
-			Source = MoveTemp(SwitchFallbackSource);
-			SwitchFallbackSource.Reset();
-			bUsingSwitchFallback = true;
-			StartAttempt();
-			return true;
-		}
 		ResetTimeline();
 		const bool bRetryable = Status.Error == ELBVLCError::ConnectionTimeout
 			|| Status.Error == ELBVLCError::StreamInterrupted || Status.Error == ELBVLCError::PlaybackFailed;
@@ -379,6 +423,11 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 			return true;
 		}
 		LastError = Status.Error;
+		if (Worker)
+		{
+			Worker->RequestExit();
+			Worker.Reset();
+		}
 		if (bNetworkSource)
 		{
 			SetTexture(nullptr);
@@ -449,6 +498,10 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 		TickHandle.Reset();
 		return false;
 	}
+	if (Frame && bNetworkSource)
+	{
+		Retries = 0;
+	}
 	if (!Frame || !FApp::CanEverRender())
 	{
 		return true;
@@ -473,7 +526,6 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 		Target->UpdateTextureRegions(0, 1, &Upload->Region, Frame->Pitch, 4, Frame->Pixels.GetData(),
 			[Upload](uint8*, const FUpdateTextureRegion2D*) {});
 		++LBVLCDiagnostics::SubmittedFrames;
-		SwitchFallbackSource.Reset();
 		DecodeMode = Frame->DecodeMode;
 		VideoAspectRatio = Frame->AspectRatio;
 		SetTexture(Target);

@@ -95,7 +95,7 @@ struct FLBVLCStreamOptions
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC", meta=(ClampMin="0.1", ClampMax="60"))
 	float ReconnectDelaySeconds = 2.0f;
 
-	// Zero allows unlimited retries. The budget applies to each Open Stream call.
+	// Zero allows unlimited retries. Receiving a frame replenishes the retry budget.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="LBVLC", meta=(ClampMin="0"))
 	int32 MaxReconnectAttempts = 3;
 };
@@ -221,9 +221,10 @@ private:
 
 	static bool NormalizeStreamUrl(const FString& Url, FString& Address);
 	bool Tick(float DeltaSeconds);
-	void OpenStreamInternal(const FString& Url, const FLBVLCStreamOptions& Options, FString FallbackSource);
-	void OpenSource(FString Source, bool bNetwork, const FLBVLCStreamOptions& Options, ELBVLCError ValidationError,
-		FString FallbackSource = {});
+	void OpenStreamInternal(const FString& Url, const FLBVLCStreamOptions& Options);
+	void OpenSource(FString Source, bool bNetwork, const FLBVLCStreamOptions& Options, ELBVLCError ValidationError);
+	bool AdoptReadyStream(ULBVLCPlayer& Candidate, bool bAutoReconnect);
+	void StopInternal();
 	void StartAttempt(ELBVLCError ValidationError = ELBVLCError::None);
 	void ResetTimeline();
 	void ApplyControls();
@@ -241,7 +242,6 @@ private:
 	uint64 Request = 0;
 	uint64 StopRevision = 0;
 	FString Source;
-	FString SwitchFallbackSource;
 	FLBVLCStreamOptions StreamOptions;
 	FLBVLCVideoLimits VideoLimits;
 	double RetryAt = 0.0;
@@ -258,7 +258,7 @@ private:
 	float PlaybackRate = 1.0f;
 	ELBVLCEndBehavior EndBehavior = ELBVLCEndBehavior::KeepLastFrame;
 	bool bNetworkSource = false;
-	bool bUsingSwitchFallback = false;
+	bool bMonitorManaged = false;
 	bool bLooping = false;
 	bool bMuted = false;
 	bool bSeekable = false;

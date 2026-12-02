@@ -119,11 +119,14 @@ namespace
 						return true;
 					}
 					Test.TestTrue(TEXT("UMG 和场景显示端共用播放器"), Session->GetPlayer() == Player);
+					Player->Stop();
+					Player->OpenStream(Fixture.StallUrl, {});
+					Test.TestTrue(TEXT("直接控制共享播放器不会撤下当前画面"), HasStream(*Camera, Sub));
 					Advance(EPhase::Main);
 				}
 				break;
 			case EPhase::Main:
-				if (HasStream(*Camera, Main))
+				if (HasStream(*Camera, Main) && LBVLCDiagnostics::Sessions.Load() == 4)
 				{
 					Test.TestEqual(TEXT("请求主码流仍只有四个会话"), LBVLCDiagnostics::Sessions.Load(), 4);
 					Camera->SetVisibility(ESlateVisibility::Collapsed);
@@ -144,28 +147,49 @@ namespace
 				{
 					Test.TestTrue(TEXT("运行时更新主码流地址"), Camera->MonitorSource->SetRuntimeStreamUrls(Fixture.StallUrl, Fixture.SubUrl));
 					Camera->SetMonitorView(true, Main);
-					Advance(EPhase::SwitchStarted);
-				}
-				break;
-			case EPhase::SwitchStarted:
-				if (Camera->GetActiveMonitorStream() == None && Player->GetState() == ELBVLCState::Opening)
-				{
 					Advance(EPhase::SwitchFallback);
 				}
 				break;
 			case EPhase::SwitchFallback:
-				if (HasStream(*Camera, Sub))
+				if (!Test.TestTrue(TEXT("探测失败地址期间子码流持续出画"), HasStream(*Camera, Sub)))
 				{
-					Test.TestEqual(TEXT("主码流超时后自动恢复子码流"), Player->GetLastError(), ELBVLCError::None);
+					EndPIE();
+					return true;
+				}
+				if (Now - PhaseAt >= 4.0)
+				{
+					StopPublisher(MainPublisher);
 					Test.TestTrue(TEXT("运行时还原主码流地址"), Camera->MonitorSource->SetRuntimeStreamUrls(Fixture.MainUrl, Fixture.SubUrl));
+					Advance(EPhase::MainOffline);
+				}
+				break;
+			case EPhase::MainOffline:
+				if (!Test.TestTrue(TEXT("原主地址离线时子码流持续出画"), HasStream(*Camera, Sub)))
+				{
+					EndPIE();
+					return true;
+				}
+				if (Now - PhaseAt >= 4.0)
+				{
+					if (!StartPublisher(MainPublisher, TEXT("soak-segment-30.mp4"), Fixture.MainUrl))
+					{
+						Test.AddError(TEXT("原主地址推流启动失败。"));
+						EndPIE();
+						return true;
+					}
 					Advance(EPhase::RestoredConfig);
 				}
 				break;
 			case EPhase::RestoredConfig:
 				if (HasStream(*Camera, Main))
 				{
-					StopPublisher(MainPublisher);
-					Advance(EPhase::Disconnected);
+					Test.AddInfo(TEXT("保持原 URL 和视图时自动切回主码流。"));
+					SimulateDisconnect();
+				}
+				else if (!Test.TestTrue(TEXT("主码流重新上线到切换完成期间子码流持续出画"), HasStream(*Camera, Sub)))
+				{
+					EndPIE();
+					return true;
 				}
 				break;
 			case EPhase::Disconnected:
@@ -185,9 +209,23 @@ namespace
 			case EPhase::Reconnected:
 				if (HasStream(*Camera, Main))
 				{
-					Camera->SetMonitorView(false, Main);
-					Widgets[1]->SetMonitorView(false, Sub);
-					Advance(EPhase::WaitingForRelease);
+					Test.AddInfo(FString::Printf(TEXT("第 %d 次独立断流恢复出画。"), Outages));
+					if (Outages < 4)
+					{
+						Advance(EPhase::BetweenOutages);
+					}
+					else
+					{
+						Camera->SetMonitorView(false, Main);
+						Widgets[1]->SetMonitorView(false, Sub);
+						Advance(EPhase::WaitingForRelease);
+					}
+				}
+				break;
+			case EPhase::BetweenOutages:
+				if (Now - PhaseAt >= 1.0)
+				{
+					SimulateDisconnect();
 				}
 				break;
 			case EPhase::WaitingForRelease:
@@ -217,7 +255,41 @@ namespace
 			case EPhase::SingleUrl:
 				if (HasStream(*Widgets[2], Sub) && HasStream(*Widgets[3], Main))
 				{
-					Test.AddInfo(TEXT("四宫格、共享显示端、主子码流、失败回退、断流重连、离屏恢复和单地址兼容均正常。"));
+					Camera->MonitorSource->StreamOptions.MaxReconnectAttempts = 1;
+					// A same-host path change in letter case must invalidate the old stream too.
+					const int32 PathStart = Fixture.SubUrl.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromStart,
+						Fixture.SubUrl.Find(TEXT("://")) + 3);
+					const FString CaseChangedSubUrl = PathStart == INDEX_NONE ? Fixture.SubUrl
+						: Fixture.SubUrl.Left(PathStart) + Fixture.SubUrl.Mid(PathStart).ToUpper();
+					const FString ReplacementSubUrl = Fixture.SubUrl.Equals(CaseChangedSubUrl)
+						? Fixture.StallUrl + TEXT("-sub") : CaseChangedSubUrl;
+					Test.TestTrue(TEXT("同时替换两条地址"), Camera->MonitorSource->SetRuntimeStreamUrls(Fixture.StallUrl, ReplacementSubUrl));
+					Test.TestNull(TEXT("地址更新同步清除共享播放器的旧纹理"), Session->GetPlayer()->GetVideoTexture());
+					Advance(EPhase::ReplacementOffline);
+				}
+				break;
+			case EPhase::ReplacementOffline:
+				if (!Test.TestNull(TEXT("两个新地址离线时旧摄像头不能重新出画"), Player->GetVideoTexture()))
+				{
+					EndPIE();
+					return true;
+				}
+				if (Player->GetState() == ELBVLCState::Reconnecting)
+				{
+					bReplacementRetried = true;
+				}
+				if (Player->GetState() == ELBVLCState::Error)
+				{
+					Test.TestTrue(TEXT("新地址持续离线时重试一次后停在 Error"), bReplacementRetried);
+					Advance(EPhase::ExitDuringConnect);
+					Test.TestTrue(TEXT("换到第二个无响应地址以验证打开中退出"), Camera->MonitorSource->SetRuntimeStreamUrls(Fixture.StallUrl, Fixture.StallUrl + TEXT("-exit")));
+				}
+				break;
+			case EPhase::ExitDuringConnect:
+				if (Now - PhaseAt >= 0.5 && LBVLCDiagnostics::Sessions.Load() == 4
+					&& (Player->GetState() == ELBVLCState::Opening || Player->GetState() == ELBVLCState::Buffering))
+				{
+					Test.AddInfo(TEXT("断流恢复、整体换源和离屏恢复验证结束，开始验证网络连接中退出 PIE。"));
 					EndPIE();
 					Advance(EPhase::Finish);
 				}
@@ -231,9 +303,17 @@ namespace
 	private:
 		enum class EPhase
 		{
-			Start, CreateWidgets, Grid, Main, OtherView, BackToGrid, SwitchStarted, SwitchFallback, RestoredConfig,
-			Disconnected, Reconnected, WaitingForRelease, Hidden, Resumed, SingleUrl, Finish
+			Start, CreateWidgets, Grid, Main, OtherView, BackToGrid, SwitchFallback, MainOffline, RestoredConfig,
+			Disconnected, Reconnected, BetweenOutages, WaitingForRelease, Hidden, Resumed, SingleUrl,
+			ReplacementOffline, ExitDuringConnect, Finish
 		};
+
+		void SimulateDisconnect()
+		{
+			StopPublisher(MainPublisher);
+			++Outages;
+			Advance(EPhase::Disconnected);
+		}
 
 		void Advance(EPhase Next)
 		{
@@ -253,7 +333,7 @@ namespace
 				Settings->SubUrl = Fixture.SubUrl;
 				Settings->StreamOptions.TimeoutSeconds = 3.0f;
 				Settings->StreamOptions.NetworkCachingMs = 250;
-				Settings->StreamOptions.ReconnectDelaySeconds = 0.6f;
+				Settings->StreamOptions.ReconnectDelaySeconds = 1.5f;
 				Settings->bReleaseWhenHidden = Index == 0;
 				Settings->HiddenReleaseDelaySeconds = 0.7f;
 				auto* Source = Settings;
@@ -340,6 +420,8 @@ namespace
 		TWeakObjectPtr<AActor> DisplayActor;
 		FProcHandle MainPublisher;
 		FProcHandle SubPublisher;
+		int32 Outages = 0;
+		bool bReplacementRetried = false;
 		EPhase Phase = EPhase::Start;
 		double PhaseAt = 0.0;
 		double Deadline = 0.0;
@@ -365,7 +447,7 @@ bool FLBVLCMonitorTest::RunTest(const FString& Parameters)
 	FParse::Value(CommandLine, TEXT("LBVLCMonitorMain="), Fixture.MainUrl);
 	FParse::Value(CommandLine, TEXT("LBVLCMonitorSub="), Fixture.SubUrl);
 	FParse::Value(CommandLine, TEXT("LBVLCStallUrl="), Fixture.StallUrl);
-	if (Fixture.MainUrl.IsEmpty() || Fixture.SubUrl.IsEmpty() || Fixture.MainUrl == Fixture.SubUrl
+	if (Fixture.MainUrl.IsEmpty() || Fixture.SubUrl.IsEmpty() || Fixture.MainUrl.Equals(Fixture.SubUrl)
 		|| Fixture.StallUrl.IsEmpty() || !FPaths::FileExists(Fixture.FFmpeg)
 		|| !FPaths::FileExists(Fixture.Directory / TEXT("blue.mp4"))
 		|| !FPaths::FileExists(Fixture.Directory / TEXT("soak-segment-30.mp4")))

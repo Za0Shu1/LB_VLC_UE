@@ -43,9 +43,29 @@ bool ULBVLCMonitorSource::SetRuntimeStreamUrls(const FString& InMainUrl, const F
 	{
 		return false;
 	}
-	MainUrl = MoveTemp(Main);
-	SubUrl = MoveTemp(Sub);
+	// Path, credentials and query values can be case-sensitive.
+	if (!MainUrl.Equals(Main) || !SubUrl.Equals(Sub))
+	{
+		MainUrl = MoveTemp(Main);
+		SubUrl = MoveTemp(Sub);
+		OnUrlsChanged.Broadcast();
+	}
 	return true;
+}
+
+void ULBVLCMonitorSource::GetNormalizedUrls(FString& OutMain, FString& OutSub) const
+{
+	ULBVLCPlayer::NormalizeStreamUrl(MainUrl, OutMain);
+	ULBVLCPlayer::NormalizeStreamUrl(SubUrl, OutSub);
+}
+
+void ULBVLCMonitorSession::Initialize(ULBVLCMonitorSource* InSource, UWorld* World)
+{
+	Source = InSource;
+	Player = ULBVLCPlayer::CreatePlayer(World);
+	Player->bMonitorManaged = true;
+	Player->SetMuted(true);
+	Source->OnUrlsChanged.AddUObject(this, &ULBVLCMonitorSession::OnSourceUrlsChanged);
 }
 
 ELBVLCMonitorStream ULBVLCMonitorSession::GetActiveStream() const
@@ -54,7 +74,13 @@ ELBVLCMonitorStream ULBVLCMonitorSession::GetActiveStream() const
 	{
 		return ELBVLCMonitorStream::None;
 	}
-	return Player->bUsingSwitchFallback ? FallbackStream : RequestedStream;
+	FString MainUrl, SubUrl;
+	Source->GetNormalizedUrls(MainUrl, SubUrl);
+	if (Player->Source.Equals(MainUrl))
+	{
+		return ELBVLCMonitorStream::Main;
+	}
+	return Player->Source.Equals(SubUrl) ? ELBVLCMonitorStream::Sub : ELBVLCMonitorStream::None;
 }
 
 void ULBVLCMonitorSession::SetView(UObject* Consumer, ELBVLCMonitorStream Stream, bool bVisible)
@@ -72,17 +98,21 @@ void ULBVLCMonitorSession::ReleaseView(UObject* Consumer)
 	Views.Remove(Consumer);
 }
 
-void ULBVLCMonitorSession::ConfirmStream(UTexture2D* Texture)
+void ULBVLCMonitorSession::OnSourceUrlsChanged()
 {
-	// 以实际发布首帧为准。断流或切换会撤下旧纹理，已确认地址仍可用于回退。
-	if (Texture && RequestedStream != ELBVLCMonitorStream::None)
+	FString MainUrl, SubUrl;
+	Source->GetNormalizedUrls(MainUrl, SubUrl);
+	if (Probe && !Probe->Source.Equals(MainUrl) && !Probe->Source.Equals(SubUrl))
 	{
-		LastGoodStream = GetActiveStream();
-		LastGoodUrl = Player->Source;
+		CancelProbe();
+	}
+	if (RequestedStream != ELBVLCMonitorStream::None && !Player->Source.Equals(MainUrl) && !Player->Source.Equals(SubUrl))
+	{
+		StopPlayback();
 	}
 }
 
-void ULBVLCMonitorSession::Update(double Now)
+void ULBVLCMonitorSession::Update(double Now, bool& bProbeSlotAvailable)
 {
 	ELBVLCMonitorStream Wanted = ELBVLCMonitorStream::None;
 	for (auto It = Views.CreateIterator(); It; ++It)
@@ -104,6 +134,11 @@ void ULBVLCMonitorSession::Update(double Now)
 
 	if (Wanted == ELBVLCMonitorStream::None)
 	{
+		if (Probe)
+		{
+			CancelProbe();
+			NextProbeAt = 0.0;
+		}
 		if (HiddenSince < 0.0)
 		{
 			HiddenSince = Now;
@@ -116,45 +151,86 @@ void ULBVLCMonitorSession::Update(double Now)
 	}
 	HiddenSince = -1.0;
 
-	const FString MainUrl = Source->MainUrl.TrimStartAndEnd();
-	const FString SubUrl = Source->SubUrl.TrimStartAndEnd();
+	FString MainUrl, SubUrl;
+	Source->GetNormalizedUrls(MainUrl, SubUrl);
 	if (MainUrl.IsEmpty() && !SubUrl.IsEmpty())
 	{
 		Wanted = ELBVLCMonitorStream::Sub;
 	}
-	else if (SubUrl.IsEmpty() || MainUrl == SubUrl)
+	else if (SubUrl.IsEmpty() || MainUrl.Equals(SubUrl))
 	{
 		Wanted = ELBVLCMonitorStream::Main;
 	}
 	const FString& DesiredUrl = Wanted == ELBVLCMonitorStream::Main ? MainUrl : SubUrl;
-	if (Wanted == RequestedStream && DesiredUrl == RequestedUrl)
+	const bool bRequestChanged = Wanted != RequestedStream || !DesiredUrl.Equals(RequestedUrl);
+	if (bRequestChanged)
+	{
+		CancelProbe();
+		RequestedStream = Wanted;
+		RequestedUrl = DesiredUrl;
+		NextProbeAt = 0.0;
+	}
+
+	if (Probe)
+	{
+		if (Probe->GetState() == ELBVLCState::Error)
+		{
+			CancelProbe();
+			NextProbeAt = Source->StreamOptions.bAutoReconnect ? Now + 5.0 : TNumericLimits<double>::Max();
+		}
+		else if (Player->AdoptReadyStream(*Probe, Source->StreamOptions.bAutoReconnect))
+		{
+			CancelProbe();
+		}
+		return;
+	}
+
+	if (Player->Source.Equals(DesiredUrl) && (!bRequestChanged || Player->GetVideoTexture()))
+	{
+		return;
+	}
+	const bool bCurrentAllowed = Player->Source.Equals(MainUrl) || Player->Source.Equals(SubUrl);
+	if (!bCurrentAllowed || (!Player->GetVideoTexture() && Now >= NextProbeAt))
+	{
+		Player->SetVideoLimits(Source->VideoLimits);
+		Player->SetPreferHardwareDecoding(Source->bPreferHardwareDecoding);
+		Player->OpenStreamInternal(DesiredUrl, Source->StreamOptions);
+		return;
+	}
+	if (!bProbeSlotAvailable || Now < NextProbeAt)
 	{
 		return;
 	}
 
-	const bool bAlreadyPlaying = GetActiveStream() != ELBVLCMonitorStream::None && Player->Source == DesiredUrl;
-	RequestedStream = Wanted;
-	RequestedUrl = DesiredUrl;
-	if (bAlreadyPlaying)
+	// Keep the current picture and audio until the replacement has a texture.
+	bProbeSlotAvailable = false;
+	Probe = ULBVLCPlayer::CreatePlayer(Player->PlaybackWorld.Get());
+	Probe->SetMuted(true);
+	Probe->SetVideoLimits(Source->VideoLimits);
+	Probe->SetPreferHardwareDecoding(Source->bPreferHardwareDecoding);
+	FLBVLCStreamOptions ProbeOptions = Source->StreamOptions;
+	ProbeOptions.bAutoReconnect = false;
+	Probe->OpenStream(DesiredUrl, ProbeOptions);
+}
+
+void ULBVLCMonitorSession::CancelProbe()
+{
+	if (Probe)
 	{
-		// 上一个切换失败并已回退，返回该视图时复用正在播放的会话。
-		FallbackStream = LastGoodStream = Wanted;
-		return;
+		Probe->Stop();
+		Probe = nullptr;
 	}
-	FallbackStream = LastGoodStream;
-	Player->SetVideoLimits(Source->VideoLimits);
-	Player->SetPreferHardwareDecoding(Source->bPreferHardwareDecoding);
-	Player->OpenStreamInternal(DesiredUrl, Source->StreamOptions, LastGoodUrl);
 }
 
 void ULBVLCMonitorSession::StopPlayback()
 {
+	CancelProbe();
 	if (RequestedStream != ELBVLCMonitorStream::None)
 	{
-		RequestedStream = FallbackStream = LastGoodStream = ELBVLCMonitorStream::None;
+		RequestedStream = ELBVLCMonitorStream::None;
 		RequestedUrl.Reset();
-		LastGoodUrl.Reset();
-		Player->Stop();
+		NextProbeAt = 0.0;
+		Player->StopInternal();
 	}
 }
 
@@ -179,10 +255,7 @@ ULBVLCMonitorSession* ULBVLCMonitorSubsystem::AcquireMonitor(ULBVLCMonitorSource
 	if (!Session)
 	{
 		Session = NewObject<ULBVLCMonitorSession>(this);
-		Session->Source = Source;
-		Session->Player = ULBVLCPlayer::CreatePlayer(GetWorld());
-		Session->Player->SetMuted(true);
-		Session->Player->OnTextureChanged.AddUniqueDynamic(Session.Get(), &ULBVLCMonitorSession::ConfirmStream);
+		Session->Initialize(Source, GetWorld());
 	}
 	Session->Views.Add(Consumer, {Stream, bVisible});
 	return Session;
@@ -201,9 +274,14 @@ void ULBVLCMonitorSubsystem::Tick(float DeltaTime)
 	// 播放状态事件可以在蓝图中注册其它监控片源。
 	TArray<TObjectPtr<ULBVLCMonitorSession>> CurrentSessions;
 	Sessions.GenerateValueArray(CurrentSessions);
+	bool bProbeSlotAvailable = true;
+	for (const ULBVLCMonitorSession* Session : CurrentSessions)
+	{
+		bProbeSlotAvailable &= !Session->Probe;
+	}
 	for (ULBVLCMonitorSession* Session : CurrentSessions)
 	{
-		Session->Update(Now);
+		Session->Update(Now, bProbeSlotAvailable);
 		if (Session->Views.IsEmpty())
 		{
 			Sessions.Remove(Session->Source);

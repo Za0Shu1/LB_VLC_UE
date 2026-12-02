@@ -53,6 +53,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="LBVLC", meta=(DisplayName="释放延时（秒）", EditCondition="bReleaseWhenHidden", ClampMin="0"))
 	float HiddenReleaseDelaySeconds = 3.0f;
+private:
+	friend class ULBVLCMonitorSession;
+	void GetNormalizedUrls(FString& OutMain, FString& OutSub) const;
+	FSimpleMulticastDelegate OnUrlsChanged;
 };
 
 UCLASS(BlueprintType)
@@ -83,11 +87,11 @@ private:
 		bool bVisible;
 	};
 
-	void Update(double Now);
+	void Initialize(ULBVLCMonitorSource* InSource, UWorld* World);
+	void Update(double Now, bool& bProbeSlotAvailable);
 	void StopPlayback();
-
-	UFUNCTION()
-	void ConfirmStream(UTexture2D* Texture);
+	void CancelProbe();
+	void OnSourceUrlsChanged();
 
 	UPROPERTY(Transient)
 	TObjectPtr<ULBVLCMonitorSource> Source;
@@ -95,13 +99,14 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<ULBVLCPlayer> Player;
 
+	UPROPERTY(Transient)
+	TObjectPtr<ULBVLCPlayer> Probe;
+
 	TMap<TWeakObjectPtr<UObject>, FView> Views;
 	FString RequestedUrl;
-	FString LastGoodUrl;
 	ELBVLCMonitorStream RequestedStream = ELBVLCMonitorStream::None;
-	ELBVLCMonitorStream FallbackStream = ELBVLCMonitorStream::None;
-	ELBVLCMonitorStream LastGoodStream = ELBVLCMonitorStream::None;
 	double HiddenSince = -1.0;
+	double NextProbeAt = 0.0;
 };
 
 UCLASS()
