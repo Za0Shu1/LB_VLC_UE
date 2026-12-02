@@ -7,6 +7,8 @@
 class FLBVLCWorker;
 class FLBVLCNative;
 
+DECLARE_LOG_CATEGORY_EXTERN(LogLBVlc, Log, All);
+
 class FLBVLCModule : public IModuleInterface
 {
 public:

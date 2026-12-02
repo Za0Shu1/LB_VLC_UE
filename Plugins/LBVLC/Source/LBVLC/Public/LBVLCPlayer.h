@@ -245,6 +245,7 @@ private:
 	FLBVLCStreamOptions StreamOptions;
 	FLBVLCVideoLimits VideoLimits;
 	double RetryAt = 0.0;
+	double AttemptStartedAt = 0.0;
 	int32 Retries = 0;
 	ELBVLCState State = ELBVLCState::Idle;
 	ELBVLCError LastError = ELBVLCError::None;

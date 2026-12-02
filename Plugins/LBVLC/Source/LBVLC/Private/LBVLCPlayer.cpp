@@ -194,6 +194,15 @@ void ULBVLCPlayer::OpenSource(FString NewSource, bool bNetwork, const FLBVLCStre
 void ULBVLCPlayer::StartAttempt(ELBVLCError ValidationError)
 {
 	const uint64 CurrentRequest = Request;
+	AttemptStartedAt = FPlatformTime::Seconds();
+	if (Retries == 0)
+	{
+		// Stream URLs may contain credentials in the authority, path or query.
+		const FString Media = !bNetworkSource ? FPaths::GetCleanFilename(Source)
+			: Source.StartsWith(TEXT("rtsp://")) ? TEXT("RTSP")
+			: Source.StartsWith(TEXT("rtmp://")) ? TEXT("RTMP") : TEXT("network stream");
+		UE_LOG(LogLBVlc, Log, TEXT("[%s #%llu] Opening media: %s."), *GetName(), CurrentRequest, *Media);
+	}
 	LastError = ELBVLCError::None;
 	ResetTimeline();
 	auto NewChannel = MakeShared<FLBVLCChannel, ESPMode::ThreadSafe>(VideoLimits, bNetworkSource);
@@ -310,6 +319,7 @@ void ULBVLCPlayer::StopInternal()
 		return;
 	}
 	const uint64 CurrentRequest = ++Request;
+	UE_LOG(LogLBVlc, Log, TEXT("[%s #%llu] Playback stop requested."), *GetName(), CurrentRequest);
 	if (Channel)
 	{
 		Channel->Cancel();
@@ -388,6 +398,7 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 			StopRevision = 0;
 			Worker->RequestExit();
 			Worker.Reset();
+			UE_LOG(LogLBVlc, Log, TEXT("[%s #%llu] Playback stopped."), *GetName(), CurrentRequest);
 			UpdateState(ELBVLCState::Idle);
 		}
 		if (CurrentRequest == Request && !StopRevision)
@@ -415,6 +426,9 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 		{
 			++Retries;
 			RetryAt = FPlatformTime::Seconds() + StreamOptions.ReconnectDelaySeconds;
+			UE_LOG(LogLBVlc, Warning, TEXT("[%s #%llu] %s: %s Reconnect attempt %d in %.1f s (limit %d; 0 = unlimited)."),
+				*GetName(), CurrentRequest, *UEnum::GetValueAsString(Status.Error), *Status.Message, Retries,
+				StreamOptions.ReconnectDelaySeconds, StreamOptions.MaxReconnectAttempts);
 			SetTexture(nullptr);
 			if (CurrentRequest == Request)
 			{
@@ -423,6 +437,8 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 			return true;
 		}
 		LastError = Status.Error;
+		UE_LOG(LogLBVlc, Warning, TEXT("[%s #%llu] Playback failed (%s): %s"),
+			*GetName(), CurrentRequest, *UEnum::GetValueAsString(Status.Error), *Status.Message);
 		if (Worker)
 		{
 			Worker->RequestExit();
@@ -474,6 +490,8 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 	const auto Frame = Current->TakeFrame();
 	if (Status.State == ELBVLCState::Ended && !Frame)
 	{
+		UE_LOG(LogLBVlc, Log, TEXT("[%s #%llu] Playback completed (%.2f / %.2f s, loop %s)."),
+			*GetName(), CurrentRequest, TimeSeconds, DurationSeconds, bLooping ? TEXT("on") : TEXT("off"));
 		Channel.Reset();
 		if (Worker)
 		{
@@ -528,6 +546,12 @@ bool ULBVLCPlayer::Tick(float DeltaSeconds)
 		++LBVLCDiagnostics::SubmittedFrames;
 		DecodeMode = Frame->DecodeMode;
 		VideoAspectRatio = Frame->AspectRatio;
+		if (!VideoTexture)
+		{
+			UE_LOG(LogLBVlc, Log, TEXT("[%s #%llu] Playback started: first frame %ux%u in %.0f ms, decoder=%s, DXVA2 preferred=%s."),
+				*GetName(), CurrentRequest, Frame->Width, Frame->Height, (FPlatformTime::Seconds() - AttemptStartedAt) * 1000.0,
+				*UEnum::GetValueAsString(DecodeMode), bPreferHardwareDecoding ? TEXT("yes") : TEXT("no"));
+		}
 		SetTexture(Target);
 	}
 	return true;
@@ -550,6 +574,11 @@ void ULBVLCPlayer::UpdateState(ELBVLCState NewState)
 {
 	if (State != NewState)
 	{
+		if (NewState == ELBVLCState::Paused || (State == ELBVLCState::Paused && NewState == ELBVLCState::Playing))
+		{
+			UE_LOG(LogLBVlc, Log, TEXT("[%s #%llu] Playback %s."), *GetName(), Request,
+				NewState == ELBVLCState::Paused ? TEXT("paused") : TEXT("resumed"));
+		}
 		State = NewState;
 		OnStateChanged.Broadcast(State);
 	}

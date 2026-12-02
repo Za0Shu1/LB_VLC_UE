@@ -1,6 +1,7 @@
 #include "LBVLCMonitor.h"
 
 #include "Engine/World.h"
+#include "LBVLC.h"
 
 ULBVLCMonitorSource::ULBVLCMonitorSource()
 {
@@ -108,6 +109,8 @@ void ULBVLCMonitorSession::OnSourceUrlsChanged()
 	}
 	if (RequestedStream != ELBVLCMonitorStream::None && !Player->Source.Equals(MainUrl) && !Player->Source.Equals(SubUrl))
 	{
+		UE_LOG(LogLBVlc, Log, TEXT("[%s / %s] Active address removed from monitor configuration; clearing the old picture."),
+			*Source->GetName(), *Player->GetName());
 		StopPlayback();
 	}
 }
@@ -165,6 +168,8 @@ void ULBVLCMonitorSession::Update(double Now, bool& bProbeSlotAvailable)
 	const bool bRequestChanged = Wanted != RequestedStream || !DesiredUrl.Equals(RequestedUrl);
 	if (bRequestChanged)
 	{
+		UE_LOG(LogLBVlc, Log, TEXT("[%s / %s] Monitor stream requested: %s (active: %s)."),
+			*Source->GetName(), *Player->GetName(), *UEnum::GetValueAsString(Wanted), *UEnum::GetValueAsString(GetActiveStream()));
 		CancelProbe();
 		RequestedStream = Wanted;
 		RequestedUrl = DesiredUrl;
@@ -175,11 +180,16 @@ void ULBVLCMonitorSession::Update(double Now, bool& bProbeSlotAvailable)
 	{
 		if (Probe->GetState() == ELBVLCState::Error)
 		{
+			UE_LOG(LogLBVlc, Warning, TEXT("[%s / %s] Monitor switch to %s failed (%s); active: %s; automatic retry: %s."),
+				*Source->GetName(), *Player->GetName(), *UEnum::GetValueAsString(Wanted), *UEnum::GetValueAsString(Probe->GetLastError()),
+				*UEnum::GetValueAsString(GetActiveStream()), Source->StreamOptions.bAutoReconnect ? TEXT("enabled") : TEXT("disabled"));
 			CancelProbe();
 			NextProbeAt = Source->StreamOptions.bAutoReconnect ? Now + 5.0 : TNumericLimits<double>::Max();
 		}
 		else if (Player->AdoptReadyStream(*Probe, Source->StreamOptions.bAutoReconnect))
 		{
+			UE_LOG(LogLBVlc, Log, TEXT("[%s / %s #%llu] Monitor switch completed: %s."),
+				*Source->GetName(), *Player->GetName(), Player->Request, *UEnum::GetValueAsString(Wanted));
 			CancelProbe();
 		}
 		return;
@@ -205,6 +215,8 @@ void ULBVLCMonitorSession::Update(double Now, bool& bProbeSlotAvailable)
 	// Keep the current picture and audio until the replacement has a texture.
 	bProbeSlotAvailable = false;
 	Probe = ULBVLCPlayer::CreatePlayer(Player->PlaybackWorld.Get());
+	UE_LOG(LogLBVlc, Log, TEXT("[%s / %s] Opening monitor switch target %s (probe: %s)."),
+		*Source->GetName(), *Player->GetName(), *UEnum::GetValueAsString(Wanted), *Probe->GetName());
 	Probe->SetMuted(true);
 	Probe->SetVideoLimits(Source->VideoLimits);
 	Probe->SetPreferHardwareDecoding(Source->bPreferHardwareDecoding);

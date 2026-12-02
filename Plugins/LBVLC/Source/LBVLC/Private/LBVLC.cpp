@@ -7,6 +7,8 @@
 #include "Misc/CoreDelegates.h"
 #include "RenderingThread.h"
 
+DEFINE_LOG_CATEGORY(LogLBVlc);
+
 namespace LBVLCDiagnostics
 {
 	TAtomic<int32> Sessions{0};
