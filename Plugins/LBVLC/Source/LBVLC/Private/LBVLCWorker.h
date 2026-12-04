@@ -32,6 +32,11 @@ struct FLBVLCStatus
 	float BufferingPercent = 0.0f;
 	bool bSeekable = false;
 	bool bCanPause = false;
+#if WITH_DEV_AUTOMATION_TESTS
+	int32 AudioTrack = -2;
+	int32 AudioVolume = -1;
+	int32 AudioMute = -1;
+#endif
 };
 
 class FLBVLCChannel final
@@ -44,6 +49,9 @@ public:
 	void Report(ELBVLCState State, ELBVLCError Error = ELBVLCError::None, FString Message = {});
 	void SetBuffering(float Percent);
 	void SetTimeline(int64 TimeMs, int64 DurationMs, bool bSeekable, bool bCanPause);
+#if WITH_DEV_AUTOMATION_TESTS
+	void SetAudioDiagnostics(int32 Track, int32 Volume, int32 Mute);
+#endif
 	bool AcceptsFrames() const { return bAccepting.Load(); }
 	bool HasPresentedFrame() const { return GetLastFrameTime() > 0.0; }
 	double GetLastFrameTime() const { return LastFrameTime.Load(); }

@@ -24,6 +24,8 @@ ULBVLCPlayer* ULBVLCPlayerWidget::GetPlayer()
 		Player = ULBVLCPlayer::CreatePlayer(this);
 		Player->SetVideoLimits(VideoLimits);
 		Player->SetPreferHardwareDecoding(bPreferHardwareDecoding);
+		Player->SetMuted(bMuted);
+		Player->SetVolume(Volume);
 		Player->SetLooping(bLoop);
 		Player->SetEndBehavior(EndBehavior);
 		Player->OnTextureChanged.AddUniqueDynamic(this, &ULBVLCPlayerWidget::UpdateImage);
@@ -37,6 +39,27 @@ void ULBVLCPlayerWidget::SetPreferHardwareDecoding(bool bPreferHardware)
 	if (Player)
 	{
 		Player->SetPreferHardwareDecoding(bPreferHardware);
+	}
+}
+
+void ULBVLCPlayerWidget::SetMuted(bool bNewMuted)
+{
+	bMuted = bNewMuted;
+	if (Player)
+	{
+		Player->SetMuted(bMuted);
+	}
+}
+
+void ULBVLCPlayerWidget::SetVolume(float NewVolume)
+{
+	if (FMath::IsFinite(NewVolume))
+	{
+		Volume = FMath::Clamp(NewVolume, 0.0f, 1.0f);
+		if (Player)
+		{
+			Player->SetVolume(Volume);
+		}
 	}
 }
 

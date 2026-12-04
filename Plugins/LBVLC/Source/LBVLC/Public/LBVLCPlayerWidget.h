@@ -31,6 +31,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category="LBVLC")
 	void SetPreferHardwareDecoding(bool bPreferHardware);
 
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="LBVLC|音频", meta=(DisplayName="静音",
+		ToolTip="设置此控件独立播放器的初始静音状态。共享监控会话通过播放器控制。"))
+	bool bMuted = false;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="LBVLC|音频", meta=(DisplayName="音量",
+		ClampMin="0.0", ClampMax="1.0", UIMin="0.0", UIMax="1.0"))
+	float Volume = 1.0f;
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC|音频")
+	void SetMuted(bool bNewMuted);
+
+	UFUNCTION(BlueprintCallable, Category="LBVLC|音频")
+	void SetVolume(float NewVolume);
+
 	UPROPERTY(EditAnywhere, Category="LBVLC")
 	bool bLoop = false;
 

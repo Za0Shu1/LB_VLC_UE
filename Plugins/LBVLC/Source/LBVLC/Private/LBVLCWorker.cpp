@@ -6,6 +6,8 @@
 #include "HAL/RunnableThread.h"
 #include "LBVLCDiagnostics.h"
 #include "LBVLCNative.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -155,7 +157,7 @@ namespace
 		}
 
 		bool Start(libvlc_instance_t* Instance, const FString& Source, const FLBVLCStreamOptions& Options,
-			float Volume, bool bMuted, float Rate, bool bTryHardware)
+			bool bMuted, bool bTryHardware)
 		{
 			TRACE_CPUPROFILER_EVENT_SCOPE(LBVLC_Open);
 
@@ -170,6 +172,11 @@ namespace
 				: Native.libvlc_media_new_path(Instance, TCHAR_TO_UTF8(*NativePath));
 			if (Media)
 			{
+				if (bMuted)
+				{
+					// 跳过首次自动选轨，取消静音时仍可手动启用音轨。
+					Native.libvlc_media_add_option(Media, ":audio-language=none");
+				}
 				if (bTryHardware)
 				{
 					// LibVLC 3 的 vmem 在 player 上关闭硬解，这个输入选项只覆盖当前媒体。
@@ -214,7 +221,9 @@ namespace
 			{
 				return false;
 			}
-			SetControls(Volume, bMuted, Rate);
+			// 打开媒体期间可能收到新的静音请求。读到最新控制状态之前保持静音。
+			Native.libvlc_audio_set_mute(Player, true);
+			bRestoreAudioTrack = bMuted;
 			bPlayRequested = true;
 			return Native.libvlc_media_player_play(Player) == 0 || Fail();
 		}
@@ -231,11 +240,59 @@ namespace
 
 		void SetControls(float Volume, bool bMuted, float Rate)
 		{
+			if (bMuted)
+			{
+				Native.libvlc_audio_set_mute(Player, true);
+				bRestoreAudioTrack = true;
+			}
 			Native.libvlc_audio_set_volume(Player, FMath::RoundToInt(Volume * 100.0f));
-			Native.libvlc_audio_set_mute(Player, bMuted);
+			if (!bMuted)
+			{
+				Native.libvlc_audio_set_mute(Player, false);
+			}
+			bAudioMuted = bMuted;
 			if (!bNetwork)
 			{
 				Native.libvlc_media_player_set_rate(Player, Rate);
+			}
+		}
+
+		void UpdateAudioTrack()
+		{
+			if (!bAudioMuted && !bRestoreAudioTrack)
+			{
+				return;
+			}
+
+			const int32 CurrentTrack = Native.libvlc_audio_get_track(Player);
+			if (bAudioMuted)
+			{
+				if (CurrentTrack >= 0)
+				{
+					LastAudioTrack = CurrentTrack;
+					Native.libvlc_audio_set_track(Player, INDEX_NONE);
+				}
+				return;
+			}
+			if (CurrentTrack >= 0)
+			{
+				bRestoreAudioTrack = false;
+				return;
+			}
+
+			auto* Tracks = Native.libvlc_audio_get_track_description(Player);
+			int32 TrackId = INDEX_NONE;
+			for (const auto* Track = Tracks; Track; Track = Track->p_next)
+			{
+				if (Track->i_id >= 0 && (TrackId == INDEX_NONE || Track->i_id == LastAudioTrack))
+				{
+					TrackId = Track->i_id;
+				}
+			}
+			Native.libvlc_track_description_list_release(Tracks);
+			if (TrackId != INDEX_NONE)
+			{
+				bRestoreAudioTrack = Native.libvlc_audio_set_track(Player, TrackId) != 0;
 			}
 		}
 
@@ -254,6 +311,13 @@ namespace
 			const bool bSeekable = (!bNetwork || DurationMs > 0) && Native.libvlc_media_player_is_seekable(Player) != 0;
 			Channel.SetTimeline(Native.libvlc_media_player_get_time(Player), DurationMs, bSeekable,
 				Native.libvlc_media_player_can_pause(Player) != 0);
+#if WITH_DEV_AUTOMATION_TESTS
+			if (bReadAudioDiagnostics)
+			{
+				Channel.SetAudioDiagnostics(Native.libvlc_audio_get_track(Player), Native.libvlc_audio_get_volume(Player),
+					Native.libvlc_audio_get_mute(Player));
+			}
+#endif
 		}
 
 	private:
@@ -377,8 +441,14 @@ namespace
 		libvlc_media_player_t* Player = nullptr;
 		libvlc_event_manager_t* Events = nullptr;
 		int32 AttachedEvents = 0;
+		int32 LastAudioTrack = INDEX_NONE;
 		bool bPlayRequested = false;
+		bool bAudioMuted = false;
+		bool bRestoreAudioTrack = false;
 		const bool bNetwork;
+#if WITH_DEV_AUTOMATION_TESTS
+		const bool bReadAudioDiagnostics = FParse::Param(FCommandLine::Get(), TEXT("LBVLCExerciseAudio"));
+#endif
 	};
 }
 
@@ -473,6 +543,16 @@ void FLBVLCChannel::SetTimeline(int64 TimeMs, int64 DurationMs, bool bSeekable, 
 		Status.bCanPause = bCanPause;
 	}
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+void FLBVLCChannel::SetAudioDiagnostics(int32 Track, int32 Volume, int32 Mute)
+{
+	FScopeLock Lock(&Mutex);
+	Status.AudioTrack = Track;
+	Status.AudioVolume = Volume;
+	Status.AudioMute = Mute;
+}
+#endif
 
 void FLBVLCChannel::Cancel()
 {
@@ -695,6 +775,7 @@ uint32 FLBVLCWorker::Run()
 		double LastResumeTime = 0.0;
 		const auto StartSession = [&](const FRequest& Request, bool bTryHardware)
 		{
+			bAppliedControls = false;
 			FString Error;
 			if (libvlc_instance_t* Instance = Native.GetInstance(Error))
 			{
@@ -705,8 +786,7 @@ uint32 FLBVLCWorker::Run()
 				}
 				Session = MakeUnique<FLBVLCSession>(Native, *ActiveChannel, Request.bNetwork);
 				LastResumeTime = FPlatformTime::Seconds();
-				if (!Session->Start(Instance, Request.Source, Request.StreamOptions, Request.Volume, Request.bMuted,
-					Request.Rate, bTryHardware))
+				if (!Session->Start(Instance, Request.Source, Request.StreamOptions, Request.bMuted, bTryHardware))
 				{
 					Session.Reset();
 				}
@@ -734,7 +814,6 @@ uint32 FLBVLCWorker::Run()
 				Session.Reset();
 				ActiveChannel = Next.Channel;
 				bPaused = false;
-				bAppliedControls = false;
 				AppliedSeek = 0;
 
 				if (ActiveChannel && ActiveChannel->AcceptsFrames())
@@ -746,10 +825,14 @@ uint32 FLBVLCWorker::Run()
 					}
 					else
 					{
-					StartSession(Next, Next.bPreferHardware);
+						StartSession(Next, Next.bPreferHardware);
 					}
 				}
 				AppliedRevision.Store(Next.Revision);
+				if (Session)
+				{
+					continue;
+				}
 			}
 
 			if (Session)
@@ -762,17 +845,18 @@ uint32 FLBVLCWorker::Run()
 				{
 					const double Now = FPlatformTime::Seconds();
 					const double LastFrame = ActiveChannel->GetLastFrameTime();
+					if (!bAppliedControls || AppliedVolume != Next.Volume || bAppliedMute != Next.bMuted
+						|| AppliedRate != Next.Rate)
+					{
+						Session->SetControls(Next.Volume, Next.bMuted, Next.Rate);
+						bAppliedControls = true;
+						AppliedVolume = Next.Volume;
+						bAppliedMute = Next.bMuted;
+						AppliedRate = Next.Rate;
+					}
+					Session->UpdateAudioTrack();
 					if (LastFrame > 0.0)
 					{
-						if (!bAppliedControls || AppliedVolume != Next.Volume || bAppliedMute != Next.bMuted
-							|| AppliedRate != Next.Rate)
-						{
-							Session->SetControls(Next.Volume, Next.bMuted, Next.Rate);
-							bAppliedControls = true;
-							AppliedVolume = Next.Volume;
-							bAppliedMute = Next.bMuted;
-							AppliedRate = Next.Rate;
-						}
 						if (AppliedSeek != Next.SeekRevision)
 						{
 							Session->Seek(Next.SeekTimeMs);
@@ -801,6 +885,10 @@ uint32 FLBVLCWorker::Run()
 			if (!Session && ActiveChannel && ActiveChannel->TakeSoftwareRetry())
 			{
 				StartSession(Next, false);
+				if (Session)
+				{
+					continue;
+				}
 			}
 			Wake->Wait(Session ? 50u : MAX_uint32);
 		}

@@ -216,6 +216,7 @@ public:
 	virtual void BeginDestroy() override;
 
 private:
+	friend struct FLBVLCAudioTestAccess;
 	friend class ULBVLCMonitorSession;
 	friend class ULBVLCMonitorSource;
 

@@ -345,19 +345,18 @@ TSharedRef<SWidget> ULBVLCVideoWidget::BuildControls(const TSharedRef<SWidget>& 
 		+ SHorizontalBox::Slot().AutoWidth()
 		[
 			SNew(SCheckBox).Style(&Style.Toggle)
-			.IsChecked_Lambda([CurrentPlayer]
+			.IsChecked_Lambda([CurrentPlayer, WeakWidget]
 			{
 				const auto* Current = CurrentPlayer();
-				return Current && Current->IsMuted() ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+				const auto* Widget = WeakWidget.Get();
+				const bool bAudioMuted = Current ? Current->IsMuted() : (Widget && Widget->bMuted);
+				return bAudioMuted ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 			})
 			.OnCheckStateChanged_Lambda([WeakWidget](ECheckBoxState State)
 			{
 				if (auto* Widget = WeakWidget.Get())
 				{
-					if (auto* Current = Widget->GetPlayer())
-					{
-						Current->SetMuted(State == ECheckBoxState::Checked);
-					}
+					Widget->SetMuted(State == ECheckBoxState::Checked);
 				}
 			})
 			[ SNew(STextBlock).TextStyle(&Style.Label).Text(LOCTEXT("Mute", "Mute")) ]
@@ -369,19 +368,17 @@ TSharedRef<SWidget> ULBVLCVideoWidget::BuildControls(const TSharedRef<SWidget>& 
 				SNew(SSlider).Style(&Style.Volume).IndentHandle(false).StepSize(0.05f)
 					.AccessibleText(LOCTEXT("Volume", "Volume"))
 					.ToolTipText(LOCTEXT("Volume", "Volume"))
-					.Value_Lambda([CurrentPlayer]
+					.Value_Lambda([CurrentPlayer, WeakWidget]
 					{
 						const auto* Current = CurrentPlayer();
-						return Current ? Current->GetVolume() : 1.0f;
+					const auto* Widget = WeakWidget.Get();
+					return Current ? Current->GetVolume() : (Widget ? Widget->Volume : 1.0f);
 					})
-					.OnValueChanged_Lambda([WeakWidget](float Volume)
+					.OnValueChanged_Lambda([WeakWidget](float NewVolume)
 					{
 						if (auto* Widget = WeakWidget.Get())
 						{
-							if (auto* Current = Widget->GetPlayer())
-							{
-								Current->SetVolume(Volume);
-							}
+							Widget->SetVolume(NewVolume);
 						}
 					})
 			]

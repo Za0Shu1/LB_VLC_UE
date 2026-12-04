@@ -29,7 +29,13 @@
 	X(libvlc_media_player_set_time) \
 	X(libvlc_media_player_set_rate) \
 	X(libvlc_audio_set_volume) \
+	X(libvlc_audio_get_volume) \
 	X(libvlc_audio_set_mute) \
+	X(libvlc_audio_get_mute) \
+	X(libvlc_audio_get_track) \
+	X(libvlc_audio_set_track) \
+	X(libvlc_audio_get_track_description) \
+	X(libvlc_track_description_list_release) \
 	X(libvlc_media_player_event_manager) \
 	X(libvlc_event_attach) \
 	X(libvlc_event_detach) \

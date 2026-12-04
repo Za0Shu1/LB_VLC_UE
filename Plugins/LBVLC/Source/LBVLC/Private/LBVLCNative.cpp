@@ -16,8 +16,9 @@ libvlc_instance_t* FLBVLCNative::GetInstance(FString& OutError)
 	FScopeLock Lock(&InitMutex);
 	if (!Instance && Load(OutError))
 	{
+		// DirectSound 按播放器的缓冲区调节音量和静音。禁止回退到共享音频会话的 WASAPI 输出。
 		const char* Arguments[] = {"--ignore-config", "--no-video-title-show", "--no-plugins-cache",
-			"--avcodec-hw=none", "--no-interact"};
+			"--avcodec-hw=none", "--no-interact", "--aout=directsound,none", "--no-volume-save"};
 		Instance = libvlc_new(UE_ARRAY_COUNT(Arguments), Arguments);
 		if (!Instance)
 		{
